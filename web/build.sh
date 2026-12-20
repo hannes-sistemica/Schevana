@@ -33,7 +33,7 @@ link="$build/main.o $build/gpu.o $build/sdl.o $build/fontconfig.o $build/http.o
   -sDEFAULT_PTHREAD_STACK_SIZE=8MB -sALLOW_TABLE_GROWTH=1 --js-library $here/library.js
   ${SCHEVANA_WEB_CHECKS:+-sASSERTIONS=1 -sSTACK_OVERFLOW_CHECK=2 -g2}
   -sEXPORTED_FUNCTIONS=_main,_web_state_address,_web_event_key,_web_event_text,_web_event_motion,_web_event_button,_web_event_wheel,_web_event_plain,_web_clipboard_pasted
-  -sEXPORTED_RUNTIME_METHODS=HEAP32,HEAPU8,HEAPU32,ENV,stringToNewUTF8,UTF8ToString,addRunDependency,removeRunDependency"
+  -sEXPORTED_RUNTIME_METHODS=HEAP32,HEAPU8,HEAPU32,ENV,FS,stringToNewUTF8,UTF8ToString,addRunDependency,removeRunDependency"
 
 # The node build compiles the libraries, for this same machine type, with
 # the tree at /schevana and the boot files at /boot as the page has them,
@@ -68,5 +68,5 @@ emcc $link -sPROXY_TO_PTHREAD=1 -sENVIRONMENT=web,worker -sEXIT_RUNTIME=0 \
   -sPTHREAD_POOL_SIZE='navigator.hardwareConcurrency+4' \
   --shell-file "$here/shell.html" --preload-file "$stage@/" \
   -o "$out/index.html"
-cp "$here/serve.py" "$out/"
+cp "$here/serve.py" "$here/accounts.py" "$out/"
 echo "built $out"

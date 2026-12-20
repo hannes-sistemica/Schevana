@@ -16,11 +16,19 @@
   #boot .dim { color: #707880; }
   #boot.done { display: none; }
   #boot.up { pointer-events: none; }
+  #boot form { margin: 12px 0; display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+  #boot input, #boot button { font: inherit; padding: 6px 10px; border-radius: 6px;
+    border: 1px solid #4a4f57; background: #282a2e; color: #c5c8c6; }
+  #boot button { cursor: pointer; } #boot button.warn { border-color: #cc6666; color: #cc6666; }
+  #gone { position: fixed; inset: 0; display: none; align-items: center; justify-content: center;
+    background: rgba(29, 31, 33, 0.92); color: #c5c8c6; font: 15px/1.6 ui-monospace, monospace;
+    text-align: center; white-space: pre-wrap; }
 </style>
 </head>
 <body>
 <canvas id="canvas" tabindex="0"></canvas>
 <pre id="boot"></pre>
+<div id="gone"></div>
 <script>
 'use strict';
 const canvas = document.getElementById('canvas');
@@ -86,6 +94,7 @@ function telemetry() {
     if (k in stats) stats[k] = 0;
   fetch('telemetry', { method: 'POST', keepalive: true, body: JSON.stringify(body) })
     .catch(() => {});
+  if (state === 'up') fetch('session').then((r) => checked(Promise.resolve(r))).catch(() => {});
 }
 setInterval(telemetry, 2000);
 
@@ -205,6 +214,9 @@ var Module = {
     if (params.has('checkheap')) Module.ENV.SCHEVANA_CHECK_HEAP = '1';
     if (params.has('model')) Module.ENV.LLM_MODEL = params.get('model');
     log('the runtime is loaded; asking for a GPU');
+    Module.addRunDependency('home');
+    loadHome().then(() => Module.removeRunDependency('home'),
+                    (e) => fail('could not load your home: ' + e.message));
     Module.addRunDependency('webgpu');
     startGPU().then(() => Module.removeRunDependency('webgpu'),
                     (e) => fail('WebGPU is not available here: ' + e.message));
@@ -390,12 +402,155 @@ function startEvents() {
 <!-- Emscripten's own tag, left out: the page loads index.js itself once
      the browser has passed the checks. {{{ SCRIPT }}} -->
 <script>
-if (canRun) {
+// ------------------------------------------------------------ the home
+// The user's home lives on the server (serve.py, accounts.py). It is
+// loaded into Schevana's home before Chez boots, so that the world starts
+// with the user's own ~/.schevana.d, start file and saved look; then every
+// two seconds what changed in it, or went, is written back.
+
+const HOME = '/home/web_user';
+const known = new Map();   // a path in the home -> 'size:mtime' last synced
+let syncing = false, replaced = false;
+
+async function loadHome() {
+  const list = await (await checked(fetch('home/files'))).json();
+  for (const f of list) {
+    const data = new Uint8Array(await (await checked(
+      fetch('home/file?path=' + encodeURIComponent(f.path)))).arrayBuffer());
+    const full = HOME + '/' + f.path;
+    FS.mkdirTree(full.slice(0, full.lastIndexOf('/')));
+    FS.writeFile(full, data);
+    known.set(f.path, stamp(full));
+  }
+  log('your home: ' + list.length + ' files');
+}
+
+function stamp(full) {
+  const st = FS.stat(full);
+  return st.size + ':' + st.mtime.getTime();
+}
+
+function walk(folder, found) {
+  for (const name of FS.readdir(folder)) {
+    if (name === '.' || name === '..') continue;
+    const full = folder + '/' + name;
+    const st = FS.stat(full);
+    if (FS.isDir(st.mode)) walk(full, found);
+    else found.set(full.slice(HOME.length + 1), st.size + ':' + st.mtime.getTime());
+  }
+  return found;
+}
+
+async function syncHome() {
+  if (syncing || replaced || typeof FS === 'undefined') return;
+  syncing = true;
+  try {
+    const now = walk(HOME, new Map());
+    for (const [path, st] of now) {
+      if (known.get(path) === st) continue;
+      await checked(fetch('home/file?path=' + encodeURIComponent(path),
+                          { method: 'PUT', body: FS.readFile(HOME + '/' + path) }));
+      known.set(path, st);
+    }
+    for (const path of [...known.keys()]) {
+      if (now.has(path)) continue;
+      await checked(fetch('home/file?path=' + encodeURIComponent(path), { method: 'DELETE' }));
+      known.delete(path);
+    }
+  } catch (e) {
+    if (!replaced) console.warn('schevana: saving the home', e);
+  } finally {
+    syncing = false;
+  }
+}
+
+// A response, unless it says this session was replaced by a login
+// elsewhere: then nothing more is saved, and the page says so.
+async function checked(promise) {
+  const r = await promise;
+  if (r.status === 401) {
+    const why = await r.clone().json().catch(() => ({}));
+    if (why.reason === 'replaced') disconnected();
+    throw new Error('not logged in (' + (why.reason || r.status) + ')');
+  }
+  if (!r.ok) throw new Error(r.status + ' ' + r.statusText);
+  return r;
+}
+
+function disconnected() {
+  if (replaced) return;
+  replaced = true;
+  state = 'replaced';
+  const gone = document.getElementById('gone');
+  gone.textContent = 'This session was disconnected: you logged in in another window.\n' +
+    'What it had saved stays in your home; nothing more is saved from here.\n\n' +
+    'Reload to log in here again.';
+  gone.style.display = 'flex';
+}
+
+// ------------------------------------------------------------ logging in
+
+function start() {
   log('loading the runtime (index.js, index.wasm, index.data)');
   const script = document.createElement('script');
   script.src = 'index.js';
   script.onerror = () => fail('could not load index.js');
   document.body.appendChild(script);
+  setInterval(syncHome, 2000);
+}
+
+function loginForm(note) {
+  const form = document.createElement('form');
+  form.innerHTML = '<input name="user" placeholder="user" autocomplete="username" required>' +
+    '<input name="password" type="password" placeholder="password" ' +
+    'autocomplete="current-password" required><button>Log in</button>';
+  boot.appendChild(form);
+  if (note) log(note, 'bad');
+  form.user.focus();
+  form.onsubmit = async (e) => {
+    e.preventDefault();
+    const asked = { user: form.user.value, password: form.password.value };
+    const answer = await logIn(asked);
+    if (answer === 'ok') { form.remove(); log('logged in as ' + asked.user, 'ok'); start(); return; }
+    if (answer !== 'active') { log(answer, 'bad'); return; }
+    form.querySelector('button').disabled = true;
+    const warn = document.createElement('form');
+    warn.innerHTML = '<button type="button" class="warn">Log in here and disconnect the other</button>' +
+      '<button type="button">Cancel</button>';
+    boot.appendChild(warn);
+    const [go, cancel] = warn.querySelectorAll('button');
+    cancel.onclick = () => { warn.remove(); form.querySelector('button').disabled = false; };
+    go.onclick = async () => {
+      const again = await logIn({ ...asked, force: true });
+      warn.remove();
+      if (again === 'ok') { form.remove(); log('logged in as ' + asked.user, 'ok'); start(); }
+      else { log(again, 'bad'); form.querySelector('button').disabled = false; }
+    };
+  };
+}
+
+async function logIn(asked) {
+  const r = await fetch('login', { method: 'POST', body: JSON.stringify(asked) });
+  if (r.ok) return 'ok';
+  const why = await r.json().catch(() => ({}));
+  if (r.status === 409) {
+    log('You are logged in elsewhere (' + why.address + ', for ' +
+        Math.round(why.seconds / 60) + ' min, ' + (why.agent || '').slice(0, 60) +
+        '). Logging in here disconnects that session; what it saved stays.', 'bad');
+    return 'active';
+  }
+  return why.reason || ('the server said ' + r.status);
+}
+
+if (canRun) {
+  fetch('session').then(async (r) => {
+    if (r.ok) {
+      log('logged in as ' + (await r.json()).user, 'ok');
+      start();
+    } else {
+      loginForm();
+    }
+  }, () => fail('the server does not answer'));
 }
 </script>
 </body>

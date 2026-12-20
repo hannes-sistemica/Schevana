@@ -7,7 +7,9 @@
 // needs to present a canvas at all.
 
 import { chromium } from 'playwright';
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
+import { existsSync, mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -15,8 +17,13 @@ const here = dirname(fileURLToPath(import.meta.url));
 const args = JSON.parse(process.env.SCHEVANA_WEB_BROWSER_ARGS ||
   '["--enable-unsafe-webgpu","--enable-features=Vulkan","--use-vulkan=native","--use-angle=vulkan"]');
 
+// A data folder of the test's own, with one user.
+const data = mkdtempSync(join(tmpdir(), 'schevana-web-test-'));
+const env = { ...process.env, SCHEVANA_WEB_DATA: data };
+spawnSync('python3', [join(here, 'out', 'serve.py'), '--add-user', 'tester'],
+          { env, input: 'secret\nsecret\n' });
 const server = spawn('python3', [join(here, 'out', 'serve.py'), '0'],
-                     { stdio: ['ignore', 'pipe', 'inherit'] });
+                     { stdio: ['ignore', 'pipe', 'inherit'], env });
 const port = await new Promise((ready, fail) => {
   server.stdout.once('data', (d) => ready(String(d).match(/:(\d+)\//)[1]));
   server.once('exit', () => fail(new Error('serve.py did not start')));
@@ -46,8 +53,16 @@ async function check(name, run) {
 // A page of the desktop, with what it said: the console's errors and
 // warnings (but the one about the canvas's format, which a GPU preferring
 // rgba8unorm always gives), and the lines the page itself writes.
-async function open(query = '') {
-  const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+// Logs a page's context in as the test's user, as the login form does.
+async function logIn(page, force) {
+  return (await page.request.post(site + 'login', {
+    data: JSON.stringify({ user: 'tester', password: 'secret', force }) })).status();
+}
+
+async function open(query = '', force = true) {
+  const page = await (await browser.newContext({ viewport: { width: 1280, height: 800 } }))
+    .newPage();
+  await logIn(page, force);
   const said = { bad: [], out: [] };
   page.on('console', (m) => {
     const text = m.text();
@@ -142,7 +157,50 @@ const say = (tag, x) =>
   await page.close();
 }
 
+{
+  const { page, said } = await open();
+  await check("a file written in Schevana's home is kept on the server, in the user's home",
+    async () => {
+      if (!await replReady(page, said)) return 'the REPL never answered';
+      const wrote = await repl(page, said, 'web-test-wrote', `(let ([d (string-append (getenv "HOME") "/.schevana.d")]) (unless (file-directory? d) (mkdir d)) (call-with-output-file (string-append d "/note.txt") (lambda (p) (display "kept" p)) 'replace) ${say('web-test-wrote', 'd')})`);
+      if (!wrote) return 'the REPL never wrote the file';
+      for (let i = 0; i < 20; i++) {
+        if (existsSync(join(data, 'homes', 'tester', '.schevana.d', 'note.txt'))) return true;
+        await page.waitForTimeout(250);
+      }
+      return 'not on the server after 5 s';
+    });
+  const second = await (await browser.newContext()).newPage();
+  await check('logging in while that session reports is refused until asked again, ' +
+              'and then disconnects it', async () => {
+    const refused = await logIn(second, false);
+    const taken = await logIn(second, true);
+    if (refused !== 409 || taken !== 200) return `refused ${refused}, taken ${taken}`;
+    await page.waitForFunction(() => document.getElementById('gone').style.display === 'flex',
+                               null, { timeout: 10000 });
+    return true;
+  });
+  await check('the new session boots with the home the other one kept', async () => {
+    await second.goto(site);
+    await second.waitForFunction(() => document.getElementById('boot').innerText.includes('first frame'),
+                                 null, { timeout: 120000 });
+    const lines = [];
+    second.on('console', (m) => lines.push(m.text()));
+    await second.mouse.click(400, 400);
+    await second.waitForTimeout(3000);
+    await second.keyboard.type(say('web-test-home', `(call-with-input-file (string-append (getenv "HOME") "/.schevana.d/note.txt") get-line)`), { delay: 2 });
+    await second.keyboard.press('Enter');
+    for (let i = 0; i < 40; i++) {
+      const line = lines.find((l) => l.startsWith('web-test-home'));
+      if (line) return line === 'web-test-home "kept"' || line;
+      await second.waitForTimeout(250);
+    }
+    return 'no answer';
+  });
+}
+
 await browser.close();
 server.kill();
+rmSync(data, { recursive: true, force: true });
 console.log(failed ? `${failed} check(s) FAILED` : 'all checks passed');
 process.exit(failed ? 1 : 0);

@@ -56,6 +56,24 @@ make
 
 Then `web/build.sh` writes `web/out`.
 
+## Users and their homes
+
+Each user logs in and has a home of their own on the server: the page
+loads it into Schevana's home before Chez boots, so the world starts with
+their `~/.schevana.d`, start file, saved look and chat, and writes back
+what changes in it every two seconds. So every user's system is theirs,
+in any browser. A user has one session at a time: logging in while
+another session of theirs is open asks first, and going on disconnects
+that session, which stops saving.
+
+```bash
+python3 web/out/serve.py --add-user NAME [--admin]   # asks for a password
+```
+
+Users, sessions and homes live in `SCHEVANA_WEB_DATA`
+(`~/.local/share/schevana-web`), outside the tree (`web/accounts.py`). The
+LLM relay and the homes need a login, and `/clients` an admin's.
+
 ## Running
 
 ```bash
