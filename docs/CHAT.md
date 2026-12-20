@@ -23,7 +23,7 @@ model is `LLM_MODEL`, until `llm-model-set!` names another:
 ```
 
 The model has to call tools (OpenAI's `tools`). A page in a browser
-asks its own server instead, at `llm`: `web/serve.py` relays that to
+asks its own server instead, at `llm`: schevana-server relays that to
 `LLM_BASE_URL` and adds the key there, so that the page never holds it,
 and answers the model `default` with its own `SCHEVANA_LLM_MODEL`
 ([web/README.md](../web/README.md)).

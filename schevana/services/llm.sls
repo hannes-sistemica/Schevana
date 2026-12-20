@@ -12,7 +12,7 @@
 ;;;
 ;;; The endpoint is SCHEVANA_LLM_URL or LLM_BASE_URL, with LLM_API_KEY; with
 ;;; neither, "llm", which a page in a browser asks of its server
-;;; (web/serve.py relays it, the key added there). The model is LLM_MODEL,
+;;; (schevana-server relays it, the key added there). The model is LLM_MODEL,
 ;;; or what llm-model-set! says.
 
 (library (schevana services llm)

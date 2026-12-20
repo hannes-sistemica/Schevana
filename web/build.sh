@@ -68,5 +68,4 @@ emcc $link -sPROXY_TO_PTHREAD=1 -sENVIRONMENT=web,worker -sEXIT_RUNTIME=0 \
   -sPTHREAD_POOL_SIZE='navigator.hardwareConcurrency+4' \
   --shell-file "$here/shell.html" --preload-file "$stage@/" \
   -o "$out/index.html"
-cp "$here/serve.py" "$here/accounts.py" "$out/"
 echo "built $out"

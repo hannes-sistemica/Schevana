@@ -58,37 +58,41 @@ Then `web/build.sh` writes `web/out`.
 
 ## Users and their homes
 
-Each user logs in and has a home of their own on the server: the page
-loads it into Schevana's home before Chez boots, so the world starts with
-their `~/.schevana.d`, start file, saved look and chat, and writes back
-what changes in it every two seconds. So every user's system is theirs,
-in any browser. A user has one session at a time: logging in while
-another session of theirs is open asks first, and going on disconnects
-that session, which stops saving.
+The page is served by schevana-server, a project of its own outside this
+tree (`~/work/schevana-server`, a PocketBase application): people sign in
+there, each to a home of their own. The page loads the home into
+Schevana's home before Chez boots, so the world starts with their
+`~/.schevana.d`, start file, saved look and chat; it writes back what
+changes every two seconds, and reads what changed on the server every
+six. The home is WebDAV at `/dav/`, so a person can also mount it on
+their own machine. A user has one session at a time: signing in while
+another session of theirs is open asks first, and going on signs that
+one out, which stops saving and says so.
 
-```bash
-python3 web/out/serve.py --add-user NAME [--admin]   # asks for a password
-```
-
-Users, sessions and homes live in `SCHEVANA_WEB_DATA`
-(`~/.local/share/schevana-web`), outside the tree (`web/accounts.py`). The
-LLM relay and the homes need a login, and `/clients` an admin's.
+The page sends what it logs (its boot steps, Chez's output, its errors)
+and its telemetry to the server over a WebSocket (`/logs`), which keeps
+them by page and user: `/clients` shows them to an admin, live.
 
 ## Running
 
 ```bash
-python3 web/out/serve.py 8000                       # http://localhost:8000/
-python3 web/out/serve.py 8443 --tls cert.pem key.pem  # from other machines
+schevana-server serve --site web/out --http 127.0.0.1:8000 --dev-user
+schevana-server serve --site web/out --http 0.0.0.0:8443 \
+    --tls-cert cert.pem --tls-key key.pem          # from other machines
 ```
+
+`--dev-user` makes the development user `hannes` (password `hannes`);
+otherwise a superuser makes the users in PocketBase's dashboard, `/_/`
+(schevana-server's README).
 
 A browser gives WebGPU and threads only to a secure context (localhost,
 or HTTPS), and threads only to a page served with COOP and COEP, which
-`serve.py` sends. The page checks those first, and shows a boot log
+the server sends. The page checks those first, and shows a boot log
 (each step, Chez's own output, and what stopped it, if anything did) until
 the first frame; `?log` keeps it up. `?arg=demo` adds the demos' folder,
 as `./desktop demo` does; `?debug` logs each GPU run's ops to the console; `?checkheap` has Chez
 check its heap after every collection; `?model=NAME` is the model the
-Chat app asks (LLM_MODEL), through serve.py's relay; `?gpu=high` asks for
+Chat app asks (LLM_MODEL), through the server's relay; `?gpu=high` asks for
 the fast GPU of a machine with two, where the page otherwise takes the
 one that drives the display.
 
@@ -103,14 +107,20 @@ only by a paste (Ctrl+V), and written only after a key or a click.
 
 ```bash
 web/check-wgsl.sh          # every shader of the tree, as WGSL, through naga
-node web/test.mjs          # the page in a headless Chromium (Playwright in web/)
+node web/test.mjs          # the page in a headless Chromium (Playwright in web/),
+                           # served by schevana-server (SCHEVANA_SERVER)
 ```
 
 `test.mjs` boots the page with Chez's heap check on and fails on any
 error the page or the console reports; checks that frames keep coming and
 that the REPL evaluates; runs a compute shader of wrapping 32-bit
 arithmetic on WebGPU and on its twin and compares every word; and runs
-Boids 3D. Boids 3D's check shows only that it runs without errors and
+Boids 3D. It signs in through the form, and checks that a file written in
+the home is kept on the server, that one written there over WebDAV
+reaches the running page, that the page's log reaches the server, that a
+change to Schevana's own code goes to the user's copy, and that a second
+sign-in asks, then signs the first window out, and starts with the home
+the first one kept. Boids 3D's check shows only that it runs without errors and
 keeps drawing, not that it draws right. Neither checks Safari or Firefox,
 and the headless Chromium needs WebGPU on Vulkan, which a default one
 doesn't give.
