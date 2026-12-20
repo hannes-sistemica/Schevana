@@ -1,0 +1,148 @@
+// The page's checks, in a browser: node web/test.mjs, after web/build.sh,
+// with Playwright installed in web/ (npm install playwright). It serves
+// web/out on localhost itself, and each check prints ok or FAIL, as the
+// suites in tests/ do. CHROMIUM names the browser to run (Playwright's own
+// when unset), and SCHEVANA_WEB_BROWSER_ARGS its flags, as JSON; the
+// default asks for WebGPU on Vulkan, which a headless Chromium on Linux
+// needs to present a canvas at all.
+
+import { chromium } from 'playwright';
+import { spawn } from 'node:child_process';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const here = dirname(fileURLToPath(import.meta.url));
+const args = JSON.parse(process.env.SCHEVANA_WEB_BROWSER_ARGS ||
+  '["--enable-unsafe-webgpu","--enable-features=Vulkan","--use-vulkan=native","--use-angle=vulkan"]');
+
+const server = spawn('python3', [join(here, 'out', 'serve.py'), '0'],
+                     { stdio: ['ignore', 'pipe', 'inherit'] });
+const port = await new Promise((ready, fail) => {
+  server.stdout.once('data', (d) => ready(String(d).match(/:(\d+)\//)[1]));
+  server.once('exit', () => fail(new Error('serve.py did not start')));
+});
+const site = `http://localhost:${port}/`;
+
+const browser = await chromium.launch({
+  executablePath: process.env.CHROMIUM || undefined, headless: true, args });
+
+let failed = 0;
+async function check(name, run) {
+  let result;
+  try {
+    result = await run();
+  } catch (e) {
+    result = 'error: ' + e.message.split('\n')[0];
+  }
+  if (result === true) {
+    console.log('ok   ' + name);
+  } else {
+    failed += 1;
+    console.log('FAIL ' + name);
+    if (result !== false) console.log('  ' + String(result).split('\n').join('\n  '));
+  }
+}
+
+// A page of the desktop, with what it said: the console's errors and
+// warnings (but the one about the canvas's format, which a GPU preferring
+// rgba8unorm always gives), and the lines the page itself writes.
+async function open(query = '') {
+  const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+  const said = { bad: [], out: [] };
+  page.on('console', (m) => {
+    const text = m.text();
+    if (m.type() === 'error' || (m.type() === 'warning' && !/canvas configured/.test(text)))
+      said.bad.push(m.type() + ': ' + text);
+    else said.out.push(text);
+  });
+  page.on('pageerror', (e) => said.bad.push('page: ' + e.message));
+  await page.goto(site + query);
+  await page.waitForFunction(() => /first frame|Schevana stopped|not available|lacks/
+                             .test(document.getElementById('boot').innerText),
+                             null, { timeout: 120000 });
+  const boot = await page.evaluate(() => document.getElementById('boot').innerText);
+  return { page, said, boot };
+}
+
+const frames = (page) => page.evaluate(() => Module.web.frames || 0);
+
+// Types a form at the REPL and returns the line it writes that starts with
+// tag, or null if none comes within ms.
+async function repl(page, said, tag, form, ms = 20000) {
+  const before = said.out.length;
+  await page.mouse.click(400, 400);
+  await page.keyboard.type(form, { delay: 2 });
+  await page.keyboard.press('Enter');
+  for (let waited = 0; waited < ms; waited += 200) {
+    const line = said.out.slice(before).find((l) => l.startsWith(tag));
+    if (line) return line;
+    await page.waitForTimeout(200);
+  }
+  return null;
+}
+
+// Waits until the desktop's first REPL answers: it opens after the first
+// frame, as the desktop's apps load.
+async function replReady(page, said) {
+  for (let i = 0; i < 15; i++) {
+    if (await repl(page, said, 'web-test-ready', say('web-test-ready', '1'), 2000)) return true;
+    await page.keyboard.press('Control+l');
+  }
+  return false;
+}
+
+const say = (tag, x) =>
+  `(let ([p (console-output-port)]) (display "${tag} " p) (write ${x} p) (newline p) (flush-output-port p))`;
+
+{
+  const { page, said, boot } = await open('?checkheap');
+  await check("the page boots to its first frame with Chez's heap check on, and says no error",
+    async () => {
+      await page.waitForTimeout(2000);
+      const bad = said.bad.concat(boot.split('\n').filter((l) => /!!!|heap check|stopped|error/i.test(l)));
+      return (boot.includes('first frame') && bad.length === 0) || bad.concat([boot]).join('\n');
+    });
+  await check('frames keep coming while the desktop shows the Clock', async () => {
+    const a = await frames(page);
+    await page.waitForTimeout(3000);
+    const b = await frames(page);
+    return b - a >= 2 || `${b - a} frames in 3 s`;
+  });
+  await check('a form typed at the REPL is evaluated', async () => {
+    if (!await replReady(page, said)) return 'the REPL never answered';
+    const line = await repl(page, said, 'web-test', say('web-test', '(* 6 7)'));
+    return line === 'web-test 42' || String(line);
+  });
+  await check('a compute shader gives the same words on WebGPU as on its twin, ' +
+              'its 32-bit arithmetic wrapping', async () => {
+    const form = `(begin (define-compute-shader (web-test-mix x y) ([out fx-buffer write] [k fixnum] [f flonum]) (let* ([a (fx* (fx+ x k) 1103515245)] [b (fxxor a (fxsrl a 13))]) (fx-set! out x (fx+ (fxsll b 3) (fxsra a 5) (fxquotient a (fx+ x 1)) (fxmod a 7) (fxnot x) (fx- 0 a) (flonum->fixnum (flfloor (fl* f (fixnum->flonum (fxand b 1023))))) (if (fx< a 0) 1 2) (do-bounded 8 ([i 0 (fx+ i 1)] [s 0 (fx+ s (fx* i x))]) ((fx>= i 5) s)))))) (define web-test-out (make-gpu-buffer 256)) (gpu-compute! web-test-mix 256 1 web-test-out 2147483000 0.37) (define web-test-device (gpu-buffer-read! web-test-out)) (define web-test-twin (make-bytevector 1024 0)) (let ([run (twin-procedure web-test-mix)]) (do ([x 0 (+ x 1)]) ((= x 256)) (run x 0 256 1 web-test-twin 2147483000 0.37))) ${say('web-test-shader', '(list (bytevector-length web-test-device) (let loop ([i 0] [n 0]) (if (= i 256) n (loop (+ i 1) (if (= (bytevector-s32-native-ref web-test-device (* 4 i)) (bytevector-s32-native-ref web-test-twin (* 4 i))) n (+ n 1))))))')})`;
+    const line = await repl(page, said, 'web-test-shader', form);
+    return line === 'web-test-shader (1024 0)' ||
+      `${line} (the bytes read, and how many words differ)\n${said.bad.join('\n')}`;
+  });
+  await page.close();
+}
+
+{
+  const { page, said, boot } = await open('?arg=demo');
+  await check('Boids 3D runs its compute shaders with no WebGPU error, and keeps drawing',
+    async () => {
+      if (!boot.includes('first frame')) return boot;
+      if (!await replReady(page, said)) return 'the REPL never answered';
+      const started = await repl(page, said, 'web-test-boids',
+        `(begin (import (demo boids3d)) (boids3d) ${say('web-test-boids', "'started")})`);
+      if (started !== 'web-test-boids started') return 'Boids 3D did not start: ' + started;
+      await page.waitForTimeout(3000);
+      const a = await frames(page);
+      await page.waitForTimeout(2000);
+      const b = await frames(page);
+      const bad = said.bad.filter((l) => /WebGPU|left out|unbound|web_gpu_run|fence/.test(l));
+      return (b - a >= 30 && bad.length === 0) || `${b - a} frames in 2 s\n${bad.join('\n')}`;
+    });
+  await page.close();
+}
+
+await browser.close();
+server.kill();
+console.log(failed ? `${failed} check(s) FAILED` : 'all checks passed');
+process.exit(failed ? 1 : 0);

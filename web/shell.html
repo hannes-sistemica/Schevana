@@ -1,0 +1,358 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Schevana</title>
+<link rel="icon" href="data:,">
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #1d1f21; }
+  canvas { display: block; width: 100vw; height: 100vh; outline: none; }
+  #boot { position: fixed; inset: 0; margin: 0; padding: 16px 20px; overflow: auto;
+          box-sizing: border-box; background: rgba(29, 31, 33, 0.94);
+          font: 13px/1.5 ui-monospace, Menlo, monospace; color: #c5c8c6;
+          white-space: pre-wrap; word-break: break-word; }
+  #boot .ok { color: #b5bd68; }
+  #boot .bad { color: #cc6666; font-weight: bold; }
+  #boot .dim { color: #707880; }
+  #boot.done { display: none; }
+  #boot.up { pointer-events: none; }
+</style>
+</head>
+<body>
+<canvas id="canvas" tabindex="0"></canvas>
+<pre id="boot"></pre>
+<script>
+'use strict';
+const canvas = document.getElementById('canvas');
+const params = new URLSearchParams(location.search);
+
+// The boot log: each step as it happens, Scheme's own output, and what
+// stopped the boot, if anything did. It goes once the first frame is
+// shown, unless the page was opened with ?log.
+const boot = document.getElementById('boot');
+const bootStart = performance.now();
+let booted = false, failed = false, progress = null;
+
+function log(text, kind) {
+  const line = document.createElement('div');
+  const t = ((performance.now() - bootStart) / 1000).toFixed(2).padStart(6);
+  line.textContent = t + '  ' + text;
+  if (kind) line.className = kind;
+  boot.appendChild(line);
+  boot.scrollTop = boot.scrollHeight;
+  if (kind !== 'dim') console.log('boot: ' + text);
+  report(t + '  ' + text);
+  return line;
+}
+
+// The log also goes to the server, which serve.py keeps (client-log.txt):
+// a tablet's page has no console to read.
+let reported = [], reporting = null;
+function report(line) {
+  reported.push(line);
+  if (reporting) return;
+  reporting = setTimeout(() => {
+    const body = reported.join('\n');
+    reported = [];
+    reporting = null;
+    fetch('log', { method: 'POST', body, keepalive: true }).catch(() => {});
+  }, 200);
+}
+
+function describe(e) {
+  if (!e) return String(e);
+  const text = (e.name ? e.name + ': ' : '') + (e.message || String(e));
+  return e.stack ? text + '\n' + e.stack : text;
+}
+
+function fail(text) {
+  failed = true;
+  boot.classList.remove('done');
+  log(text, 'bad');
+}
+
+function booting(done) {
+  if (booted) return;
+  booted = true;
+  boot.classList.add('up');
+  log(done, 'ok');
+  if (!params.has('log') && !failed) setTimeout(() => boot.classList.add('done'), 400);
+}
+
+window.addEventListener('error', (e) =>
+  fail('error: ' + (e.error ? describe(e.error) : e.message) +
+       (e.filename ? ' (' + e.filename + ':' + e.lineno + ')' : '')));
+window.addEventListener('unhandledrejection', (e) => fail('unhandled: ' + describe(e.reason)));
+
+// What this browser can do, before anything is loaded: 64-bit WebAssembly
+// (Memory64), threads (a secure, cross-origin isolated page), WebGPU.
+function checkBrowser() {
+  log('Schevana in ' + navigator.userAgent, 'dim');
+  const memory64 = (() => {
+    try {
+      return WebAssembly.validate(new Uint8Array(
+        [0, 97, 115, 109, 1, 0, 0, 0, 5, 3, 1, 4, 1]));
+    } catch (e) { return false; }
+  })();
+  const checks = [
+    ['secure context (HTTPS or localhost)', isSecureContext],
+    ['cross-origin isolated (COOP and COEP headers)', crossOriginIsolated],
+    ['SharedArrayBuffer (threads)', typeof SharedArrayBuffer === 'function'],
+    ['WebAssembly Memory64', memory64],
+    ['WebGPU (navigator.gpu)', !!navigator.gpu],
+  ];
+  let all = true;
+  for (const [what, ok] of checks) {
+    log((ok ? 'yes  ' : 'NO   ') + what, ok ? 'ok' : 'bad');
+    all = all && ok;
+  }
+  log(navigator.hardwareConcurrency + ' logical cores, device pixel ratio ' +
+      devicePixelRatio, 'dim');
+  if (!memory64) fail('This browser has no 64-bit WebAssembly, which Schevana needs. ' +
+                      'On an iPad or iPhone, every browser is Safari underneath: it ' +
+                      'has it from iOS and iPadOS 27.3 on.');
+  else if (!all) fail('This browser lacks what Schevana needs (above).');
+  return all;
+}
+const canRun = checkBrowser();
+
+// SDL's keycodes for the keys that type no character (SDL_keycode.h).
+const SPECIAL = {
+  Enter: 0x0D, NumpadEnter: 0x40000058, Escape: 0x1B, Backspace: 0x08, Tab: 0x09,
+  Space: 0x20, Delete: 0x7F, Insert: 0x40000049, Home: 0x4000004A, End: 0x4000004D,
+  PageUp: 0x4000004B, PageDown: 0x4000004E, ArrowRight: 0x4000004F,
+  ArrowLeft: 0x40000050, ArrowDown: 0x40000051, ArrowUp: 0x40000052,
+  CapsLock: 0x40000039, ControlLeft: 0x400000E0, ShiftLeft: 0x400000E1,
+  AltLeft: 0x400000E2, MetaLeft: 0x400000E3, ControlRight: 0x400000E4,
+  ShiftRight: 0x400000E5, AltRight: 0x400000E6, MetaRight: 0x400000E7,
+};
+for (let i = 1; i <= 12; i++) SPECIAL['F' + i] = 0x4000003A + i - 1;
+
+function keycode(e) {
+  if (SPECIAL[e.code] !== undefined) return SPECIAL[e.code];
+  if ([...e.key].length === 1) return e.key.toLowerCase().codePointAt(0);
+  if (/^Key[A-Z]$/.test(e.code)) return e.code.charCodeAt(3) + 32;
+  if (/^Digit[0-9]$/.test(e.code)) return e.code.charCodeAt(5);
+  return 0;
+}
+
+// SDL_Keymod: Shift 0x3, Ctrl 0xC0, Alt 0x300, GUI 0xC00 (left's bits).
+function mods(e) {
+  return (e.shiftKey ? 0x1 : 0) | (e.ctrlKey ? 0x40 : 0) |
+         (e.altKey ? 0x100 : 0) | (e.metaKey ? 0x400 : 0);
+}
+
+const web = { canvas, debug: params.has('debug'),
+              firstFrame: () => booting('the first frame is shown: Schevana is up') };
+var Module = {
+  canvas,
+  web,
+  arguments: ['/schevana/web/start.ss', ...params.getAll('arg')],
+  print: (t) => { console.log(t); if (!booted) log(t); },
+  // Chez's stderr: its own boot steps first, then only what went wrong.
+  printErr: (t) => {
+    if (!booted) { console.log(t); log(t); return; }
+    console.error(t);
+    log(t, 'bad');
+    boot.classList.remove('done');
+  },
+  // Emscripten's own progress, "Downloading data... (n/m)" and the like,
+  // on one line that it keeps up to date.
+  setStatus: (t) => {
+    if (!t) return;
+    const step = t.replace(/\s*\(.*\)$/, '');
+    if (progress && progress.step === step) {
+      progress.line.textContent = progress.line.textContent.slice(0, 8) + t;
+    } else {
+      progress = { step, line: log(t) };
+    }
+  },
+  preRun: [() => {
+    if (params.has('checkheap')) Module.ENV.SCHEVANA_CHECK_HEAP = '1';
+    log('the runtime is loaded; asking for a GPU');
+    Module.addRunDependency('webgpu');
+    startGPU().then(() => Module.removeRunDependency('webgpu'),
+                    (e) => fail('WebGPU is not available here: ' + e.message));
+  }],
+  onRuntimeInitialized: () => {
+    log('starting Chez on a worker thread');
+    startEvents();
+  },
+  onAbort: (what) => fail('Schevana stopped: ' + what),
+};
+
+async function startGPU() {
+  if (!navigator.gpu) throw new Error('this browser has no navigator.gpu');
+  if (!crossOriginIsolated)
+    throw new Error('the page must be served with COOP and COEP headers (web/serve.py)');
+  const adapter = await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' });
+  if (!adapter) {
+    if (/Linux/.test(navigator.userAgent) && !/Android/.test(navigator.userAgent))
+      throw new Error('no adapter. Chrome on Linux gives one only with WebGPU switched on: ' +
+                      'in chrome://flags, enable "Unsafe WebGPU Support" and "Vulkan", ' +
+                      'then restart it (or start it with --enable-unsafe-webgpu ' +
+                      '--enable-features=Vulkan)');
+    throw new Error('no adapter');
+  }
+  const info = adapter.info || {};
+  log('GPU: ' + [info.vendor, info.architecture, info.description]
+                  .filter(Boolean).join(' ') + (adapter.isFallbackAdapter ? ' (fallback)' : ''));
+  web.adapter = adapter;
+  web.device = await adapter.requestDevice({
+    requiredLimits: { maxStorageBuffersPerShaderStage:
+                        Math.min(10, adapter.limits.maxStorageBuffersPerShaderStage) } });
+  web.device.lost.then((info) =>
+    fail('The GPU device was lost (' + info.reason + '): ' + info.message));
+  web.device.addEventListener('uncapturederror', (e) =>
+    console.error('schevana: WebGPU', e.error.message));
+  web.context = canvas.getContext('webgpu');
+  web.context.configure({ device: web.device, format: 'bgra8unorm', alphaMode: 'opaque',
+    usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC |
+           GPUTextureUsage.COPY_DST | GPUTextureUsage.TEXTURE_BINDING });
+  log('WebGPU device ready');
+}
+
+function startEvents() {
+  const at = Number(Module._web_state_address());
+  const I = (k) => at / 4 + k;  // web_state's fields, in web.h's order
+  const FRAME = 0, PW = 1, PH = 2, CW = 3, CH = 4, SCALE = 5, HIDDEN = 6,
+        FULL = 7, DARK = 8, REFRESH = 9, SW = 10, SH = 11;
+  const set = (k, v) => Atomics.store(HEAP32, I(k), v);
+  const C = Module;
+
+  function sized(w, h) {
+    const scale = window.devicePixelRatio || 1;
+    canvas.width = w;
+    canvas.height = h;
+    set(PW, w); set(PH, h);
+    set(CW, Math.round(w / scale)); set(CH, Math.round(h / scale));
+    set(SCALE, Math.round(scale * 1000));
+    set(SW, Math.round(screen.width * scale)); set(SH, Math.round(screen.height * scale));
+    C._web_event_plain(0x206, Math.round(w / scale), Math.round(h / scale));
+    C._web_event_plain(0x207, w, h);
+  }
+  const box = canvas.getBoundingClientRect();
+  sized(Math.round(box.width * devicePixelRatio), Math.round(box.height * devicePixelRatio));
+  const resize = new ResizeObserver((entries) => {
+    const e = entries[0];
+    const d = e.devicePixelContentBoxSize && e.devicePixelContentBoxSize[0];
+    const w = d ? d.inlineSize : Math.round(e.contentRect.width * devicePixelRatio);
+    const h = d ? d.blockSize : Math.round(e.contentRect.height * devicePixelRatio);
+    if (w !== canvas.width || h !== canvas.height) sized(w, h);
+  });
+  // Safari has no device-pixel box, and refuses the option outright
+  try {
+    resize.observe(canvas, { box: 'device-pixel-content-box' });
+  } catch (e) {
+    resize.observe(canvas);
+  }
+
+  const dark = matchMedia('(prefers-color-scheme: dark)');
+  set(DARK, dark.matches ? 1 : 0);
+  dark.addEventListener('change', () => {
+    set(DARK, dark.matches ? 1 : 0);
+    C._web_event_plain(0x108, 0, 0);
+  });
+  set(HIDDEN, document.hidden ? 1 : 0);
+  document.addEventListener('visibilitychange', () => {
+    set(HIDDEN, document.hidden ? 1 : 0);
+    if (!document.hidden) C._web_event_plain(0x204, 0, 0);
+  });
+  document.addEventListener('fullscreenchange', () =>
+    set(FULL, document.fullscreenElement ? 1 : 0));
+
+  // One tick an animation frame, which the swapchain's acquire waits for;
+  // the frames' rate is measured over the first second.
+  let frames = 0, first = 0;
+  function tick(t) {
+    if (frames === 0) first = t;
+    if (++frames === 61) set(REFRESH, Math.round(60000000 / (t - first)));
+    Atomics.add(HEAP32, I(FRAME), 1);
+    Atomics.notify(HEAP32, I(FRAME));
+    requestAnimationFrame(tick);
+  }
+  requestAnimationFrame(tick);
+
+  function text(s) { C._web_event_text(BigInt(C.stringToNewUTF8(s))); }
+  function where(e) {
+    const r = canvas.getBoundingClientRect();
+    return [e.clientX - r.left, e.clientY - r.top];
+  }
+
+  // A Ctrl+V's key waits for the paste it starts, so that Schevana reads
+  // the pasted text from the clipboard when it takes the key.
+  let heldKey = null;
+  function sendKey(e) {
+    C._web_event_key(1, keycode(e), 0, mods(e), e.repeat ? 1 : 0);
+    if ([...e.key].length === 1 && !e.ctrlKey && !e.metaKey) text(e.key);
+  }
+  canvas.addEventListener('keydown', (e) => {
+    const paste = (e.ctrlKey || e.metaKey) && e.code === 'KeyV';
+    if (paste) {
+      heldKey = e;
+      setTimeout(() => { if (heldKey === e) { heldKey = null; sendKey(e); } }, 100);
+      return;
+    }
+    e.preventDefault();
+    sendKey(e);
+  });
+  canvas.addEventListener('keyup', (e) => {
+    e.preventDefault();
+    C._web_event_key(0, keycode(e), 0, mods(e), 0);
+  });
+  document.addEventListener('paste', (e) => {
+    const s = e.clipboardData ? e.clipboardData.getData('text/plain') : '';
+    C._web_clipboard_pasted(BigInt(C.stringToNewUTF8(s)));
+    e.preventDefault();
+    if (heldKey) { const k = heldKey; heldKey = null; sendKey(k); }
+  });
+
+  let buttons = 0, last = null;
+  canvas.addEventListener('mousedown', (e) => {
+    canvas.focus();
+    e.preventDefault();
+    const [x, y] = where(e);
+    buttons |= 1 << e.button;
+    C._web_event_button(1, [1, 2, 3, 4, 5][e.button] || 1, e.detail || 1, x, y, mods(e));
+  });
+  window.addEventListener('mouseup', (e) => {
+    if (!(buttons & (1 << e.button))) return;
+    const [x, y] = where(e);
+    buttons &= ~(1 << e.button);
+    C._web_event_button(0, [1, 2, 3, 4, 5][e.button] || 1, e.detail || 1, x, y, mods(e));
+  });
+  window.addEventListener('mousemove', (e) => {
+    if (e.target !== canvas && !buttons) return;
+    const [x, y] = where(e);
+    const [dx, dy] = last ? [x - last[0], y - last[1]] : [0, 0];
+    last = [x, y];
+    C._web_event_motion(x, y, dx, dy, buttons, mods(e));
+  });
+  canvas.addEventListener('mouseleave', () => {
+    if (!buttons) C._web_event_plain(0x20D, 0, 0);
+  });
+  canvas.addEventListener('contextmenu', (e) => e.preventDefault());
+  canvas.addEventListener('wheel', (e) => {
+    e.preventDefault();
+    const [x, y] = where(e);
+    const step = e.deltaMode === 1 ? 1 / 3 : e.deltaMode === 2 ? 1 : 1 / 100;
+    C._web_event_wheel(-e.deltaX * step, -e.deltaY * step, x, y);
+  }, { passive: false });
+
+  window.addEventListener('beforeunload', () => C._web_event_plain(0x100, 0, 0));
+  canvas.focus();
+}
+</script>
+<!-- Emscripten's own tag, left out: the page loads index.js itself once
+     the browser has passed the checks. {{{ SCRIPT }}} -->
+<script>
+if (canRun) {
+  log('loading the runtime (index.js, index.wasm, index.data)');
+  const script = document.createElement('script');
+  script.src = 'index.js';
+  script.onerror = () => fail('could not load index.js');
+  document.body.appendChild(script);
+}
+</script>
+</body>
+</html>

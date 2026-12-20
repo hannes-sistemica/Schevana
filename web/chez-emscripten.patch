@@ -1,0 +1,111 @@
+diff --git a/c/ffi.c b/c/ffi.c
+index c2aa7e7..7623cd0 100644
+--- a/c/ffi.c
++++ b/c/ffi.c
+@@ -578,6 +578,13 @@ ptr S_ffi_closure(ptr types, ptr proc) {
+ 
+   closure = ffi_closure_alloc(sizeof(ffi_closure), &code);
+ 
++#ifdef __EMSCRIPTEN__
++  /* A closure's code is a function table's index, aligned only now and then:
++     take the next one until it is. */
++  while (closure && !Sfixnump(TO_PTR(code)))
++    closure = ffi_closure_alloc(sizeof(ffi_closure), &code);
++#endif
++
+   if (!Sfixnump(TO_PTR(closure)) || !Sfixnump(TO_PTR(code)))
+     S_error("foreign-callable", "libffi code allocation not sufficiently aligned");
+ 
+diff --git a/c/foreign.c b/c/foreign.c
+index 506654d..014f43a 100644
+--- a/c/foreign.c
++++ b/c/foreign.c
+@@ -26,6 +26,18 @@
+ #define ptr_to_addr(p) TO_VOIDP(p)
+ #define addr_to_ptr(a) TO_PTR(a)
+ 
++/* What the tables keep of an entry's address. Under Emscripten, a C
++   function's address is its index in a WebAssembly table, which needn't
++   look like a fixnum, as the collector expects of the tables' contents: so
++   they keep it as one. */
++#ifdef __EMSCRIPTEN__
++# define entry_to_ptr(a) Sfixnum((iptr)(a))
++# define ptr_to_entry(p) ((void *)Sfixnum_value(p))
++#else
++# define entry_to_ptr(a) addr_to_ptr(a)
++# define ptr_to_entry(p) ptr_to_addr(p)
++#endif
++
+ /* a shared object's handle is not necessarily an address, so it could
+  * look like a pointer into the heap; keep it as an exact integer */
+ #define ptr_to_handle(p) TO_VOIDP(Sunsigned_value(p))
+@@ -106,7 +118,7 @@ static ptr lookup_static(const char *s) {
+   b = symhash(s);
+   for (p = Svector_ref(S_G.foreign_static, b); p != Snil; p = Scdr(p))
+     if (strcmp(s, (char *)&BVIT(Scar(Scar(p)),0)) == 0)
+-       return Scdr(Scar(p));
++       return addr_to_ptr(ptr_to_entry(Scdr(Scar(p))));
+ 
+   return addr_to_ptr(0);
+ }
+@@ -177,12 +189,12 @@ static ptr lookup(const char *s) {
+ 
+     b = ptrhash(x);
+     for (p = Svector_ref(S_G.foreign_names, b); p != Snil; p = Scdr(p)) {
+-      if (Scar(Scar(p)) == x) {
++      if (Scar(Scar(p)) == entry_to_ptr(ptr_to_addr(x))) {
+         SETCDR(Scar(p),bvstring(s));
+         goto quit;
+       }
+     }
+-    SETVECTIT(S_G.foreign_names, b, Scons(Scons(addr_to_ptr(x),bvstring(s)),
++    SETVECTIT(S_G.foreign_names, b, Scons(Scons(entry_to_ptr(ptr_to_addr(x)),bvstring(s)),
+                                       Svector_ref(S_G.foreign_names, b)));
+ 
+ quit:
+@@ -201,7 +213,7 @@ void Sforeign_symbol(const char *s, void *v) {
+ 
+     if ((x = lookup(s)) == addr_to_ptr(0)) {
+         b = symhash(s);
+-        SETVECTIT(S_G.foreign_static, b, Scons(Scons(bvstring(s), addr_to_ptr(v)),
++        SETVECTIT(S_G.foreign_static, b, Scons(Scons(bvstring(s), entry_to_ptr(v)),
+                                           Svector_ref(S_G.foreign_static, b)));
+     } else if (ptr_to_addr(x) != v)
+         S_error1("Sforeign_symbol", "duplicate symbol entry for ~s", Sstring_utf8(s, -1));
+@@ -219,10 +231,10 @@ void Sregister_symbol(const char *s, void *v) {
+   b = symhash(s);
+   for (p = Svector_ref(S_G.foreign_static, b); p != Snil; p = Scdr(p))
+     if (strcmp(s, (char *)&BVIT(Scar(Scar(p)),0)) == 0) {
+-       INITCDR(Scar(p)) = addr_to_ptr(v);
++       INITCDR(Scar(p)) = entry_to_ptr(v);
+        goto quit;
+     }
+-  SETVECTIT(S_G.foreign_static, b, Scons(Scons(bvstring(s), addr_to_ptr(v)),
++  SETVECTIT(S_G.foreign_static, b, Scons(Scons(bvstring(s), entry_to_ptr(v)),
+                                       Svector_ref(S_G.foreign_static, b)));
+ 
+  quit:
+@@ -338,7 +350,7 @@ static octet *foreign_address_name(ptr addr) {
+ 
+   b = ptrhash(addr);
+   for (p = Svector_ref(S_G.foreign_names, b); p != Snil; p = Scdr(p))
+-    if (Scar(Scar(p)) == (ptr)addr)
++    if (Scar(Scar(p)) == entry_to_ptr(ptr_to_addr(addr)))
+        return &BVIT(Scdr(Scar(p)),0);
+ 
+   return NULL;
+diff --git a/configure b/configure
+index c1f6d19..6e0b0f3 100755
+--- a/configure
++++ b/configure
+@@ -545,7 +545,9 @@ fi
+ 
+ if [ $emscripten = yes ] ; then
+     pb=yes
+-    bits=32
++    if [ "$bits" = "" ] ; then
++        bits=32
++    fi
+     if [ "$m" != "" ] ; then
+         echo "Don't combine --emscripten with -m or --machine"
+         exit 1

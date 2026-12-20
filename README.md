@@ -40,7 +40,8 @@ Then, with no build step:
 ```
 
 The options, the files it reads and writes, and the details for each
-platform are in [docs/INSTALL.md](docs/INSTALL.md).
+platform are in [docs/INSTALL.md](docs/INSTALL.md). It runs in a browser
+too, on WebAssembly and WebGPU: [web/README.md](web/README.md).
 
 | Key | Action |
 | --- | --- |
