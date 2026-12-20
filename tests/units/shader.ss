@@ -182,8 +182,8 @@
         right, on the device, on the twin and in MSL's text"
        (let ([out (make-gpu-buffer 5)]
              [twin-out (make-bytevector 20 0)]
-             [text (shader-msl 'compute '(x y) '((out fx-buffer write))
-                               (shader-tree shader-test-order))]
+             [text (shader-text #t 'compute '(x y) '((out fx-buffer write))
+                                  (shader-tree shader-test-order))]
              [at (lambda (text piece)
                    (let loop ([i 0])
                      (cond
@@ -200,8 +200,7 @@
                 [words (lambda (b) (map (lambda (i) (shader-test-word b i))
                                         (iota 5)))]
                 [places (map (lambda (v)
-                               (at text (format "] = ~a;"
-                                                (msl-const 'fixnum v))))
+                               (at text (format "] = int(~au);" v)))
                              '(1 2 3 4))])
            (gpu-buffer-release! out)
            (printf "  ~s ~s ~s\n" (words got) (words twin-out) places)
@@ -240,13 +239,50 @@
 (check "MSL's text holds no name from the source, which could say anything: \
         a parameter's, a buffer's or a coordinate's"
        (let* ([forms '((fx-set! |b[[x]]| |x(| |a); evil(|))]
-              [text (shader-msl
+              [text (shader-text #t
                      'compute '(|x(| |y(|) shader-test-odd-names
                      (shader-lower 'compute '(|x(| |y(|)
                                    shader-test-odd-names forms))])
          (not (or (shader-test-text-has? text "evil")
                   (shader-test-text-has? text "[[x]]")
                   (shader-test-text-has? text "x(")))))
+
+(check "nor does WGSL's text"
+       (let* ([forms '((fx-set! |b[[x]]| |x(| |a); evil(|))]
+              [text (shader-text #f
+                     'compute '(|x(| |y(|) shader-test-odd-names
+                     (shader-lower 'compute '(|x(| |y(|)
+                                   shader-test-odd-names forms))])
+         (not (or (shader-test-text-has? text "evil")
+                  (shader-test-text-has? text "[[x]]")
+                  (shader-test-text-has? text "x(")))))
+
+;; WGSL refuses, as it compiles, an overflow between two constants, where
+;; the language's ints wrap: each constant is a variable of its own there,
+;; declared on a line of its own, so that no operation has two constants.
+(check "in WGSL's text, each constant is a variable's whole value"
+       (let ([lines (let ([text (shader-text #f 'compute '(x y)
+                                             '((out fx-buffer write))
+                                             (shader-lower
+                                              'compute '(x y)
+                                              '((out fx-buffer write))
+                                              '((fx-set! out x
+                                                         (fx* 2147483647
+                                                              (fx+ x 3))))))])
+                      (let loop ([i 0] [start 0] [acc '()])
+                        (cond
+                          [(= i (string-length text))
+                           (reverse (cons (substring text start i) acc))]
+                          [(char=? (string-ref text i) #\newline)
+                           (loop (+ i 1) (+ i 1)
+                                 (cons (substring text start i) acc))]
+                          [else (loop (+ i 1) start acc)])))])
+         (for-all (lambda (l)
+                    (or (not (shader-test-text-has? l "bitcast<i32>("))
+                        (shader-test-text-has? l "bitcast<u32>")
+                        (and (shader-test-text-has? l "var ")
+                             (shader-test-text-has? l "= bitcast<i32>("))))
+                  lines)))
 
 (eval `(define-compute-shader (shader-test-odd x y)
          ,shader-test-odd-names
@@ -303,9 +339,9 @@
 
 (check "at a level in MSL's text too, the first if none is said"
        (let ([text (lambda (forms)
-                     (shader-msl 'fragment '(x y id)
-                                 shader-test-texture-params
-                                 (shader-test-fragment forms)))]
+                     (shader-text #t 'fragment '(x y id)
+                                    shader-test-texture-params
+                                    (shader-test-fragment forms)))]
              [color (lambda (t) `((emit-color ,t 0.0 0.0 1.0)))])
          (and (shader-test-text-has?
                (text (color '(texture-ref tex 3 4 0 (fx+ id 1))))
@@ -384,10 +420,10 @@
 (check "and MSL's text comes of them, empty arms and all"
        (let ([params '((out fx-buffer write))] [coords '(x y)])
          (shader-test-text-has?
-          (shader-msl 'compute coords params
-                      (shader-lower 'compute coords params
-                                    '((when (fx= x 0) (fx-set! out x 1))
-                                      (unless (fx= x 0) (fx-set! out x 2)))))
+          (shader-text #t 'compute coords params
+                         (shader-lower 'compute coords params
+                                       '((when (fx= x 0) (fx-set! out x 1))
+                                         (unless (fx= x 0) (fx-set! out x 2)))))
           "if (")))
 
 ;;; What shaders share: constants and helpers, which are gone by the time

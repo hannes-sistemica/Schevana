@@ -42,7 +42,7 @@
     define-fragment-shader)
   (import (chezscheme)
           (only (schevana base) at-load define-made library-layer platform-mac?
-                string-join))
+                platform-web? string-join))
 
   (library-layer foundation)
 
@@ -50,11 +50,13 @@
   ;;; What a compiled shader is (the contract between the compiler and the
   ;;; device), and which back end this machine speaks.
 
-  ;; This machine's back end: a Mac has Metal, everything else Vulkan.
-  (define-made shader-target (if (platform-mac?) 'msl 'spirv))
+  ;; This machine's back end: a Mac has Metal, a browser WebGPU, everything
+  ;; else Vulkan.
+  (define-made shader-target
+    (cond [(platform-mac?) 'msl] [(platform-web?) 'wgsl] [else 'spirv]))
 
   ;; The name of a shader's entry point: in MSL, main can't name a function.
-  (define-made shader-entry (if (eq? shader-target 'msl) "main0" "main"))
+  (define-made shader-entry (if (eq? shader-target 'spirv) "main" "main0"))
 
   ;; A compute shader's group width: a dispatch counts in groups this wide.
   (define shader-group-x 64)
@@ -994,57 +996,59 @@
               (loop (+ i 4) (cdr ws))))
           bytes))))
 
-  ;;; ------------------------------------------------------------------ MSL
-  ;;; Metal's language, as text for its compiler. It has no statement
-  ;;; expressions, so each node of the tree prints as one assignment, and
-  ;;; the walk returns the name that holds the node's value. Every name is a
-  ;;; number of ours, whatever the source called it: a name printed from the
-  ;;; source could say anything, and a shader sees only what it was handed.
+  ;;; ------------------------------------------------------------- MSL, WGSL
+  ;;; Metal's language and WebGPU's, as text for their compilers, by one
+  ;;; walk: neither has statement expressions, so each node of the tree
+  ;;; prints as one declaration, and the walk returns the name that holds
+  ;;; the node's value. Every name is a number of ours, whatever the source
+  ;;; called it: a name printed from the source could say anything, and a
+  ;;; shader sees only what it was handed.
+  ;;;
   ;;; Signed overflow is undefined in MSL, so arithmetic that wraps goes
-  ;;; through uint. SDL's numbering: buffer slots count the uniforms first,
-  ;;; then the read-only buffers, then the read-write ones; textures count
-  ;;; from 0, in every stage.
+  ;;; through uint. WGSL wraps i32 arithmetic as it runs, but refuses, as
+  ;;; it compiles, an overflow between constants, so there each constant
+  ;;; gets a name of its own. SDL's numbering in MSL: buffer slots count the
+  ;;; uniforms first, then the read-only buffers, then the read-write ones;
+  ;;; textures count from 0, in every stage. The browser's layer numbers
+  ;;; WGSL's per stage: a group for the vertex stage (0), one for the
+  ;;; fragment stage (1), and compute's 0; in each, the uniforms at 0, the
+  ;;; read-only buffers from 1, the read-write ones after them, textures
+  ;;; from 32 (web/library.js).
 
   (define msl-ops
     '((fx+ . "int(uint(~a) + uint(~a))") (fx- . "int(uint(~a) - uint(~a))")
       (fx* . "int(uint(~a) * uint(~a))") (fxneg . "int(0u - uint(~a))")
-      (fxquotient . "~a / ~a")
-      (fxnot . "~~~a") (fxand . "~a & ~a") (fxior . "~a | ~a")
-      (fxxor . "~a ^ ~a")
       (fxsll . "int(uint(~a) << uint(~a))")
       (fxsrl . "int(uint(~a) >> uint(~a))") (fxsra . "~a >> ~a")
+      (fixnum->flonum . "float(~a)") (flonum->fixnum . "int(~a)")
+      (flabs . "fabs(~a)") (flround . "rint(~a)")
+      (fxumin . "int(min(uint(~a), uint(~a)))")))
+
+  (define wgsl-ops
+    '((fx+ . "~a + ~a") (fx- . "~a - ~a") (fx* . "~a * ~a") (fxneg . "-~a")
+      (fxsll . "~a << u32(~a)")
+      (fxsrl . "bitcast<i32>(bitcast<u32>(~a) >> u32(~a))")
+      (fxsra . "~a >> u32(~a)")
+      (fixnum->flonum . "f32(~a)") (flonum->fixnum . "i32(~a)")
+      (flabs . "abs(~a)") (flround . "round(~a)")
+      (fxumin . "bitcast<i32>(min(bitcast<u32>(~a), bitcast<u32>(~a)))")))
+
+  ;; what both spell alike
+  (define text-ops
+    '((fxquotient . "~a / ~a")
+      (fxnot . "~~~a") (fxand . "~a & ~a") (fxior . "~a | ~a")
+      (fxxor . "~a ^ ~a")
       (fx= . "~a == ~a") (fx< . "~a < ~a") (fx> . "~a > ~a")
       (fx<= . "~a <= ~a") (fx>= . "~a >= ~a")
       (fl= . "~a == ~a") (fl< . "~a < ~a") (fl> . "~a > ~a")
       (fl<= . "~a <= ~a") (fl>= . "~a >= ~a")
       (fl+ . "~a + ~a") (fl- . "~a - ~a") (fl* . "~a * ~a") (fl/ . "~a / ~a")
       (flneg . "-~a") (not . "!~a")
-      (fixnum->flonum . "float(~a)") (flonum->fixnum . "int(~a)")
-      (flabs . "fabs(~a)") (flfloor . "floor(~a)") (flceiling . "ceil(~a)")
-      (flround . "rint(~a)") (flsqrt . "sqrt(~a)")
-      (flsin . "sin(~a)") (flcos . "cos(~a)")
-      (flmin . "min(~a, ~a)") (flmax . "max(~a, ~a)")
-      (fxumin . "int(min(uint(~a), uint(~a)))")))
+      (flfloor . "floor(~a)") (flceiling . "ceil(~a)")
+      (flsqrt . "sqrt(~a)") (flsin . "sin(~a)") (flcos . "cos(~a)")
+      (flmin . "min(~a, ~a)") (flmax . "max(~a, ~a)")))
 
-  (define (msl-op name args)
-    (let ([o (assq name msl-ops)])
-      (unless o (shader-error "no MSL for ~a" name))
-      (apply format (cdr o) args)))
-
-  (define (msl-type t)
-    (case t
-      [(fixnum) "int"]
-      [(flonum) "float"]
-      [(boolean) "bool"]
-      [else (shader-error "no value of type ~a" t)]))
-
-  (define (msl-const type x)
-    (case type
-      [(fixnum) (format "int(~au)" (logand x #xffffffff))]
-      [(flonum) (format "as_type<float>(~au)" (shader-float-bits x))]
-      [else (if x "true" "false")]))
-
-  (define (shader-msl stage coords params tree)
+  (define (shader-text msl? stage coords params tree)
     (define out (open-output-string))
     (define next 0)
     (define names (make-eqv-hashtable))     ; a tree's id or a parameter's name
@@ -1057,17 +1061,43 @@
     (define (name! id)
       (let ([v (fresh!)]) (hashtable-set! names id v) v))
     (define (name-of id) (hashtable-ref names id #f))
+    (define (type-name t)
+      (case t
+        [(fixnum) (if msl? "int" "i32")]
+        [(flonum) (if msl? "float" "f32")]
+        [(boolean) "bool"]
+        [else (shader-error "no value of type ~a" t)]))
+    (define vec4 (if msl? "float4(" "vec4<f32>("))
+    (define (declare! v type text)
+      (if msl?
+          (line (type-name type) " " v (if text " = " "") (or text "") ";")
+          (line "var " v ": " (type-name type) (if text " = " "") (or text "")
+                ";")))
     (define (assign! type text)
       (let ([v (fresh!)])
-        (line (msl-type type) " " v " = " text ";")
+        (declare! v type text)
         v))
+    (define (const type x)
+      (case type
+        [(fixnum) (format (if msl? "int(~au)" "bitcast<i32>(~au)")
+                          (logand x #xffffffff))]
+        [(flonum) (format (if msl? "as_type<float>(~au)" "bitcast<f32>(~au)")
+                          (shader-float-bits x))]
+        [else (if x "true" "false")]))
+    (define (op name args)
+      (let ([o (or (assq name (if msl? msl-ops wgsl-ops))
+                   (assq name text-ops))])
+        (unless o (shader-error "no ~a for ~a" (if msl? "MSL" "WGSL") name))
+        (apply format (cdr o) args)))
     (define (value t)
       (case (car t)
-        [(const) (msl-const (cadr t) (caddr t))]
+        [(const)
+         (let ([c (const (cadr t) (caddr t))])
+           (if msl? c (assign! (cadr t) c)))]
         [(var) (name-of (caddr t))]
         [(op)
          (assign! (cadr t)
-                  (msl-op (caddr t) (shader-map-in-order value (cdddr t))))]
+                  (op (caddr t) (shader-map-in-order value (cdddr t))))]
         [(let)
          (hashtable-set! names (cadr t) (value (caddr t)))
          (value (cadddr t))]
@@ -1085,25 +1115,34 @@
          (let* ([u (value (caddr t))] [v (value (cadddr t))]
                 [level (value (list-ref t 5))])
            (assign! 'flonum
-                    (format "~a.read(uint2(uint(~a), uint(~a)), uint(~a))[~a]"
+                    (format (if msl?
+                                "~a.read(uint2(uint(~a), uint(~a)), \
+                                 uint(~a))[~a]"
+                                "textureLoad(~a, vec2<i32>(i32(~a), i32(~a)), \
+                                 i32(~a))[~a]")
                             (name-of (cadr t)) u v level (car (cddddr t)))))]
         [(emit-position)
          (let* ([x (value (cadr t))] [y (value (caddr t))]
                 [i (value (cadddr t))])
-           (line "stage.position = float4(" x ", " y ", 0.0, 1.0);")
+           (line "stage.position = " vec4 x ", " y
+                 ", 0.0, 1.0);")
            (line "stage.id = " i ";")
            "")]
         [(emit-color)
          (let* ([r (value (cadr t))] [g (value (caddr t))]
                 [b (value (cadddr t))] [a (value (car (cddddr t)))])
-           (line "color = float4(" r ", " g ", " b ", " a ");")
+           (line "color = " vec4 r ", " g ", " b
+                 ", " a ");")
            "")]
         [else ""]))
     (define (branch t)
       (if (shader-select? t)
-          (assign! (cadr t) (format "~a ? ~a : ~a" (value (caddr t))
-                                    (value (cadddr t))
-                                    (value (car (cddddr t)))))
+          (let* ([c (value (caddr t))] [yes (value (cadddr t))]
+                 [no (value (car (cddddr t)))])
+            (assign! (cadr t)
+                     (if msl?
+                         (format "~a ? ~a : ~a" c yes no)
+                         (format "select(~a, ~a, ~a)" no yes c))))
           (branch-on t)))
     (define (branch-on t)
       (let* ([c (value (caddr t))]
@@ -1111,7 +1150,7 @@
         (define (arm form)
           (let ([a (value form)])
             (when v (line v " = " a ";"))))
-        (when v (line (msl-type (cadr t)) " " v ";"))
+        (when v (declare! v (cadr t) #f))
         (line "if (" c ") {")
         (arm (cadddr t))
         (line "} else {")
@@ -1126,10 +1165,11 @@
                     (hashtable-set! names (car s)
                                     (assign! (cadr s) (value (caddr s)))))
                   specs)
-        (line "int " count " = 0;")
-        (line "while (true) {")
-        (line "if (" (value (car (cddddr t))) " || " count " >= " (caddr t)
-              ") break;")
+        (declare! count 'fixnum "0")
+        (line (if msl? "while (true) {" "loop {"))
+        (let ([test (value (car (cddddr t)))])
+          (line "if (" test " || " count " >= " (caddr t)
+                (if msl? ") break;" ") { break; }")))
         (let ([news (shader-map-in-order
                      (lambda (s) (assign! (cadr s) (value (cadddr s))))
                      specs)])
@@ -1140,6 +1180,7 @@
         (value (cadr (cddddr t)))))
     (let* ([uniforms (shader-uniforms stage params)]
            [slots (if (null? uniforms) 0 1)]
+           [group (if (eq? stage 'fragment) 1 0)]
            [reads (filter (lambda (p)
                             (and (memq (cadr p) '(fx-buffer fl-buffer))
                                  (null? (cddr p))))
@@ -1148,76 +1189,112 @@
            [read-n 0]
            [write-n 0]
            [tex-n 0])
+      ;; MSL hands a shader what it reads as its entry's arguments, WGSL as
+      ;; the module's bindings
       (define (arg! . parts)
         (set! args (cons (apply string-append parts) args)))
-      ;; Metal's default is fast math, which may take (a + b) - a as b
-      (line "#pragma METAL fp math_mode(safe)")
-      (line "#include <metal_stdlib>")
-      (line "using namespace metal;")
+      (define (bind! n . parts)
+        (apply line (format "@group(~a) @binding(~a) " group n) parts))
+      (if msl?
+          (begin
+            ;; Metal's default is fast math, which may take (a + b) - a as b
+            (line "#pragma METAL fp math_mode(safe)")
+            (line "#include <metal_stdlib>")
+            (line "using namespace metal;")))
       (unless (null? uniforms)
         (line "struct Uniforms {")
         (let loop ([us uniforms] [k 0])
           (unless (null? us)
-            (line (msl-type (cadr (car us))) " m" k ";")
+            (if msl?
+                (line (type-name (cadr (car us))) " m" k ";")
+                (line "m" k ": " (type-name (cadr (car us))) ","))
             (loop (cdr us) (+ k 1))))
         (line "};")
-        (arg! "constant Uniforms& uniforms [[buffer(0)]]"))
+        (if msl?
+            (arg! "constant Uniforms& uniforms [[buffer(0)]]")
+            (bind! 0 "var<uniform> uniforms: Uniforms;")))
       (line "struct Stage {")
-      (line "float4 position [[position]];")
-      (line "int id [[user(locn0)]] [[flat]];")
+      (if msl?
+          (begin
+            (line "float4 position [[position]];")
+            (line "int id [[user(locn0)]] [[flat]];"))
+          (begin
+            (line "@builtin(position) position: vec4<f32>,")
+            (line "@location(0) @interpolate(flat) id: i32,")))
       (line "};")
       (for-each
        (lambda (p)
          (case (cadr p)
            [(fx-buffer fl-buffer)
-            (let ([type (if (eq? (cadr p) 'fx-buffer) "int" "float")]
-                  [v (name! (car p))])
-              (if (null? (cddr p))
-                  (begin
-                    (arg! "device const " type "* " v " [[buffer("
-                          (number->string (+ slots read-n)) ")]]")
-                    (set! read-n (+ read-n 1)))
-                  (begin
-                    (arg! "device " type "* " v " [[buffer("
-                          (number->string (+ slots (length reads) write-n))
-                          ")]]")
-                    (set! write-n (+ write-n 1)))))]
+            (let ([type (type-name (if (eq? (cadr p) 'fx-buffer)
+                                       'fixnum
+                                       'flonum))]
+                  [v (name! (car p))]
+                  [read? (null? (cddr p))])
+              (let ([n (if read? read-n (+ (length reads) write-n))])
+                (cond
+                  [(not msl?)
+                   (bind! (+ 1 n) (if read?
+                                      "var<storage, read> "
+                                      "var<storage, read_write> ")
+                          v ": array<" type ">;")]
+                  [read?
+                   (arg! "device const " type "* " v " [[buffer("
+                         (number->string (+ slots n)) ")]]")]
+                  [else
+                   (arg! "device " type "* " v " [[buffer("
+                         (number->string (+ slots n)) ")]]")]))
+              (if read?
+                  (set! read-n (+ read-n 1))
+                  (set! write-n (+ write-n 1))))]
            [(texture)
-            (arg! "texture2d<float> " (name! (car p)) " [[texture("
-                  (number->string tex-n) ")]]")
+            (if msl?
+                (arg! "texture2d<float> " (name! (car p)) " [[texture("
+                      (number->string tex-n) ")]]")
+                (bind! (+ 32 tex-n) "var " (name! (car p))
+                       ": texture_2d<f32>;"))
             (set! tex-n (+ tex-n 1))]))
        params)
       (let ([given (string-join (reverse args) ", ")]
             [with (if (null? args) "" ", ")])
+        (define (coord! name type text)
+          (hashtable-set! names name (assign! type text)))
+        (define (int s) (format "~a(~a)" (type-name 'fixnum) s))
         (case stage
           [(compute)
-           (line "kernel void " shader-entry "(uint3 cell \
-                  [[thread_position_in_grid]]" with given ") {")
-           (hashtable-set! names (car coords) (assign! 'fixnum "int(cell.x)"))
-           (hashtable-set! names (cadr coords) (assign! 'fixnum "int(cell.y)"))]
+           (if msl?
+               (line "kernel void " shader-entry "(uint3 cell \
+                      [[thread_position_in_grid]]" with given ") {")
+               (line "@compute @workgroup_size(" shader-group-x ") fn "
+                     shader-entry
+                     "(@builtin(global_invocation_id) cell: vec3<u32>) {"))
+           (coord! (car coords) 'fixnum (int "cell.x"))
+           (coord! (cadr coords) 'fixnum (int "cell.y"))]
           [(vertex)
-           (line "vertex Stage " shader-entry "(uint vertex_at [[vertex_id]], \
-                  uint instance_at [[instance_id]]" with given ") {")
-           (line "Stage stage;")
-           (hashtable-set! names (car coords)
-                           (assign! 'fixnum "int(vertex_at)"))
-           (hashtable-set! names (cadr coords)
-                           (assign! 'fixnum "int(instance_at)"))]
+           (if msl?
+               (line "vertex Stage " shader-entry "(uint vertex_at \
+                      [[vertex_id]], uint instance_at [[instance_id]]" with
+                     given ") {")
+               (line "@vertex fn " shader-entry "(@builtin(vertex_index) \
+                      vertex_at: u32, @builtin(instance_index) instance_at: \
+                      u32) -> Stage {"))
+           (line (if msl? "Stage stage;" "var stage: Stage;"))
+           (coord! (car coords) 'fixnum (int "vertex_at"))
+           (coord! (cadr coords) 'fixnum (int "instance_at"))]
           [else
-           (line "fragment float4 " shader-entry "(Stage stage [[stage_in]]"
-                 with given ") {")
-           (line "float4 color = float4(0.0);")
-           (hashtable-set! names (car coords)
-                           (assign! 'flonum "stage.position.x"))
-           (hashtable-set! names (cadr coords)
-                           (assign! 'flonum "stage.position.y"))
-           (hashtable-set! names (caddr coords)
-                           (assign! 'fixnum "stage.id"))]))
+           (if msl?
+               (line "fragment float4 " shader-entry
+                     "(Stage stage [[stage_in]]" with given ") {")
+               (line "@fragment fn " shader-entry
+                     "(stage: Stage) -> @location(0) vec4<f32> {"))
+           (line (if msl? "float4 color = " "var color = ") vec4 "0.0);")
+           (coord! (car coords) 'flonum "stage.position.x")
+           (coord! (cadr coords) 'flonum "stage.position.y")
+           (coord! (caddr coords) 'fixnum "stage.id")]))
       (let loop ([us uniforms] [k 0])
         (unless (null? us)
           (hashtable-set! names (car (car us))
-                          (assign! (cadr (car us))
-                                   (format "uniforms.m~a" k)))
+                          (assign! (cadr (car us)) (format "uniforms.m~a" k)))
           (loop (cdr us) (+ k 1))))
       (value tree)
       (case stage
@@ -1233,9 +1310,12 @@
   ;; . price).
   (define (shader-compile stage coords params forms)
     (let ([tree (shader-lower stage coords params forms)])
-      (cons (if (eq? shader-target 'msl)
-                (string->utf8 (shader-msl stage coords params tree))
-                (shader-spirv stage coords params tree))
+      (cons (case shader-target
+              [(msl wgsl)
+               (string->utf8
+                (shader-text (eq? shader-target 'msl) stage coords params
+                             tree))]
+              [else (shader-spirv stage coords params tree)])
             (shader-tree-price tree))))
 
   ;; The shader's source as its tree, for anyone who wants to look.
