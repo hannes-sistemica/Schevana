@@ -57,8 +57,8 @@ function log(text, kind, source = 'boot') {
 // What the page logs, and how it is doing, goes to its server over one
 // WebSocket (/logs), which keeps it by page and user: a tablet's page has no
 // console to read. Lines logged while the socket is down wait, and go once
-// it is back; a socket closed with 4001 means another sign-in replaced
-// this session.
+// it is back. A socket closed with 4001 means another sign-in replaced
+// this session, and one closed with 4002 that the session was signed out.
 const pageId = Math.random().toString(36).slice(2, 10);
 const queued = [];
 let socket = null, socketTries = 0, replaced = false;
@@ -76,6 +76,7 @@ function connect() {
   s.onclose = (e) => {
     socket = null;
     if (e.code === 4001) ended('replaced');
+    else if (e.code === 4002) location.assign('/login');
     else setTimeout(connect, Math.min(30000, 1000 * 2 ** socketTries++));
   };
 }
@@ -560,7 +561,16 @@ function start() {
   setInterval(syncHome, 2000);
 }
 
-if (canRun) start();
+// The server says who is signed in; the desktop then has a way to sign
+// out (server.ss).
+if (canRun) {
+  fetch('/session').then((r) => r.json()).then((s) => {
+    if (s.user) {
+      Module.preRun.push(() => { Module.ENV.SCHEVANA_SERVER_USER = s.user; });
+      Module.arguments.push('--eval', '(load "/schevana/web/server.ss")');
+    }
+  }, () => {}).finally(start);
+}
 </script>
 </body>
 </html>

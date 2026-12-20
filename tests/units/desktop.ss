@@ -378,6 +378,20 @@
           (set! desktop-icon-seen (cons (list x y s flags) desktop-icon-seen)))
   (open-window "Iconed" 'size '(200 . 100) 'pos '(200 . 200)))
 
+(check "an action added to the launcher shows before Quit, and adding it again \
+        replaces it"
+       (let ([ran '()])
+         (launcher-action-add! "Desktop test"
+                               (lambda () (set! ran (cons 1 ran))))
+         (launcher-action-add! "Desktop test"
+                               (lambda () (set! ran (cons 2 ran))))
+         (let* ([es (filter pair? (launcher-items #f))]
+                [tail (member "Desktop test" (map car es))])
+           ((cdr (assoc "Desktop test" es)))
+           (set! *launcher-added* '())
+           (and tail (equal? (cdr tail) '("Quit Schevana"))
+                (equal? ran '(2))))))
+
 (check "the launcher's menu lists every app with its icon, which draws the \
         app's own"
        (let* ([es (filter pair? (launcher-items #f))]

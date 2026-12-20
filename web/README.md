@@ -67,7 +67,10 @@ changes every two seconds, and reads what changed on the server every
 six. The home is WebDAV at `/dav/`, so a person can also mount it on
 their own machine. A user has one session at a time: signing in while
 another session of theirs is open asks first, and going on signs that
-one out, which stops saving and says so.
+one out, which stops saving and says so. The launcher (F1) then has
+"Sign out NAME" (`web/server.ss`, which the page loads only when the
+server names the user signed in): the session ends, and the page goes
+to the sign-in form.
 
 The page sends what it logs (its boot steps, Chez's output, its errors)
 and its telemetry to the server over a WebSocket (`/logs`), which keeps

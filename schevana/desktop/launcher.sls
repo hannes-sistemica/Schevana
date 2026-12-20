@@ -8,9 +8,9 @@
 
 (library (schevana desktop launcher)
   (export
-    launcher-open? open-launcher! toggle-launcher!)
+    launcher-action-add! launcher-open? open-launcher! toggle-launcher!)
   (import (chezscheme)
-          (only (schevana base) at-load filter-map library-layer
+          (only (schevana base) at-load define-state filter-map library-layer
                 string-contains-ci?)
           (only (schevana core) *apps* app-name app-title desktop-rect
                 fullscreen? new-window-position quit! reload! spawn theme
@@ -33,15 +33,28 @@
   (define (launcher-apps)
     (sort (lambda (a b) (string<? (app-title a) (app-title b))) *apps*))
 
+  ;; Actions added from outside the desktop, as (label . thunk), in the
+  ;; order they were added: a page's server adds signing out.
+  (define-state *launcher-added* '())
+
+  ;; Adds an action to the launcher, before Quit; one with the same label
+  ;; is replaced.
+  (define (launcher-action-add! label thunk)
+    (set! *launcher-added*
+      (append (remp (lambda (a) (equal? (car a) label)) *launcher-added*)
+              (list (cons label thunk)))))
+
   ;; The desktop's actions, as a menu's entries.
   (define (launcher-actions)
-    (list (cons "Tile windows\tCtrl+Shift+T" (lambda () (tile-windows!)))
-          (cons "Cascade windows" (lambda () (cascade-windows!)))
-          (cons (if (fullscreen?) "Leave full screen\tF11" "Full screen\tF11")
-                (lambda () (toggle-fullscreen!)))
-          (cons "Screenshot\tF12" (lambda () (save-screenshot!)))
-          (cons "Reload sources" (lambda () (spawn "reload" reload!)))
-          (cons "Quit Schevana" (lambda () (quit!)))))
+    (append
+     (list (cons "Tile windows\tCtrl+Shift+T" (lambda () (tile-windows!)))
+           (cons "Cascade windows" (lambda () (cascade-windows!)))
+           (cons (if (fullscreen?) "Leave full screen\tF11" "Full screen\tF11")
+                 (lambda () (toggle-fullscreen!)))
+           (cons "Screenshot\tF12" (lambda () (save-screenshot!)))
+           (cons "Reload sources" (lambda () (spawn "reload" reload!))))
+     *launcher-added*
+     (list (cons "Quit Schevana" (lambda () (quit!))))))
 
   ;; The menu's entries: the apps, each with its icon, then the actions.
   ;; at: where the apps' windows open (see new-window-position), or #f.

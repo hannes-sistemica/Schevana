@@ -268,6 +268,18 @@ const say = (tag, x) =>
     }
     return 'no answer';
   });
+  await check('the launcher signs out, which ends the session and takes the page ' +
+              'to the sign-in form', async () => {
+    await second.mouse.click(640, 400);
+    await second.keyboard.press('F1');
+    await second.waitForTimeout(500);
+    await second.keyboard.type('Sign out', { delay: 20 });
+    await second.waitForTimeout(300);
+    await second.keyboard.press('Enter');
+    await second.waitForURL(/\/login$/, { timeout: 15000 });
+    const who = await (await second.request.get(site + 'session')).json();
+    return who.reason === 'login' || JSON.stringify(who);
+  });
 }
 
 await browser.close();

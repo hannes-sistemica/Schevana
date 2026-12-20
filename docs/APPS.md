@@ -85,6 +85,18 @@ demos are libraries in `demo/` (`(demo boids)` and the others), which
 `./desktop demo` loads. Code you would rather keep apart goes in a
 sandbox you make ([ENVIRONMENTS.md](ENVIRONMENTS.md)).
 
+## The launcher's actions
+
+Below the apps, the launcher (F1) lists the desktop's actions: tiling,
+full screen, a screenshot, reloading, quitting. Code of yours may add
+one, which shows before Quit; adding one of the same label again
+replaces it. In a browser, schevana-server's page adds "Sign out" so
+([web/README.md](../web/README.md)).
+
+```scheme
+(launcher-action-add! "Say hello" (lambda () (notify "Hello")))
+```
+
 ## An app in several files
 
 An app too big for one file is a library whose parts are libraries of

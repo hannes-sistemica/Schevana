@@ -58,7 +58,7 @@ cp -r "$root/schevana" "$root/src" "$root/demo" "$root/games" "$root"/*.md \
 mkdir -p "$stage/schevana/docs"
 cp "$root"/docs/*.md "$stage/schevana/docs/"
 mkdir -p "$stage/schevana/web"
-cp "$here/start.ss" "$stage/schevana/web/"
+cp "$here/start.ss" "$here/server.ss" "$stage/schevana/web/"
 cache=$(ls -d "$root"/.cache/*-$machine)
 cp -r "$cache" "$stage/schevana/.cache/"
 cp "$chez/boot/$machine/petite.boot" "$chez/boot/$machine/scheme.boot" "$stage/boot/"
