@@ -9,11 +9,11 @@
   (export
     platform-fact platform-windowing platform-gpu-api platform-predicates
     platform-process-bytes platform-machine-load now-ns now-ms thread-cpu-ns
-    platform-pacer-margin-fade)
+    platform-pacer-margin-fade platform-http-lines)
   (import (chezscheme)
           (only (schevana base) define-made library-layer platform-arm64?
                 platform-linux? platform-mac? platform-windows? platform-x86-64?
-                string-prefix?)
+                string-join string-prefix?)
           (only (schevana ffi) c-clock-gettime)
           (only (schevana core0) *core0-platform* core0-clock-ns))
 
@@ -128,6 +128,114 @@
     (c-clock-gettime thread-cpu-clock thread-cpu-time)
     (+ (* 1000000000 (foreign-ref 'long thread-cpu-time 0))
        (foreign-ref 'long thread-cpu-time 8)))
+
+  ;;; ------------------------------------------------------------------
+  ;;; HTTP
+  ;;; A request whose response's body comes as lines, as they arrive (an LLM
+  ;;; streams so). It blocks its thread, so it runs off core1. A page in a
+  ;;; browser fetches through its main thread (web/http.c); elsewhere curl
+  ;;; runs it, the headers in a file only this user can read.
+
+  (define-made platform-web-http-open
+    (guard (c [#t #f])
+      (foreign-procedure "web_http_open" (string string string u8* size_t)
+                         int)))
+  (define-made platform-web-http-read
+    (guard (c [#t #f])
+      (foreign-procedure __collect_safe "web_http_read" (int uptr int) int)))
+  (define-made platform-web-http-status
+    (guard (c [#t #f]) (foreign-procedure "web_http_status" (int) int)))
+  (define-made platform-web-http-close
+    (guard (c [#t #f]) (foreign-procedure "web_http_close" (int) void)))
+
+  ;; Splits bytes as they come into lines, calling (line s) for each: a line
+  ;; is decoded once whole, so that a character split between two reads
+  ;; stays whole. Returns the procedure that takes the next bytes, and #f at
+  ;; the end.
+  (define (platform-line-splitter line)
+    (let-values ([(held held-bytes) (open-bytevector-output-port)])
+      (define (flush!)
+        (let ([s (utf8->string (held-bytes))])
+          (line (if (and (> (string-length s) 0)
+                         (char=? (string-ref s (- (string-length s) 1))
+                                 #\return))
+                    (substring s 0 (- (string-length s) 1))
+                    s))))
+      (lambda (bytes n)
+        (if bytes
+            (do ([i 0 (+ i 1)]) ((= i n))
+              (let ([b (bytevector-u8-ref bytes i)])
+                (if (= b 10) (flush!) (put-u8 held b))))
+            (flush!)))))
+
+  (define (platform-web-http method url headers body line)
+    (let ([h (platform-web-http-open method url (string-join headers "\n")
+                                     body (bytevector-length body))])
+      (and (> h 0)
+           (let ([buffer (foreign-alloc 4096)] [bytes (make-bytevector 4096)]
+                 [take (platform-line-splitter line)])
+             (let loop ()
+               (let ([n (platform-web-http-read h buffer 4096)])
+                 (when (> n 0)
+                   (do ([i 0 (+ i 1)]) ((= i n))
+                     (bytevector-u8-set! bytes i
+                                         (foreign-ref 'unsigned-8 buffer i)))
+                   (take bytes n)
+                   (loop))))
+             (take #f 0)
+             (foreign-free buffer)
+             (let ([status (platform-web-http-status h)])
+               (platform-web-http-close h)
+               (and (> status 0) status))))))
+
+  (define (platform-shell-quote s)
+    (string-append
+     "'"
+     (apply string-append
+            (map (lambda (c) (if (char=? c #\') "'\\''" (string c)))
+                 (string->list s)))
+     "'"))
+
+  ;; curl writes the status after the body, on a line of its own, so each
+  ;; line is passed on only once the next has come.
+  (define (platform-curl-http method url headers body line)
+    (let ([file (format "~a/schevana-http-~a"
+                        (or (getenv "XDG_RUNTIME_DIR") (getenv "TMPDIR") "/tmp")
+                        (random (expt 10 12)))])
+      (call-with-output-file file
+        (lambda (p) (for-each (lambda (h) (display h p) (newline p)) headers))
+        'replace)
+      (chmod file #o600)
+      (let-values ([(to from errors pid)
+                    (open-process-ports
+                     (format "exec curl -sS -N -X ~a -H @~a --data-binary @- \
+                              -w '\\n%{http_code}' ~a"
+                             (platform-shell-quote method)
+                             (platform-shell-quote file)
+                             (platform-shell-quote url))
+                     (buffer-mode block) (native-transcoder))])
+        (put-string to (utf8->string body))
+        (close-port to)
+        (let loop ([last #f])
+          (let ([l (get-line from)])
+            (cond
+              [(eof-object? l)
+               (close-port from)
+               (close-port errors)
+               (delete-file file)
+               (let ([status (and last (string->number last))])
+                 (and status (> status 0) status))]
+              [else
+               (when last (line last))
+               (loop l)]))))))
+
+  ;; Requests url with method ("POST", say), headers ("Name: value" each)
+  ;; and body (bytes), calling (line s) with each line of the response's
+  ;; body. Returns the response's status, or #f where none came.
+  (define (platform-http-lines method url headers body line)
+    (if platform-web-http-open
+        (platform-web-http method url headers body line)
+        (platform-curl-http method url headers body line)))
 
   ;;; ------------------------------------------------------------------
   ;;; the pacer on this platform

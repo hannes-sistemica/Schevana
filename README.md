@@ -103,6 +103,7 @@ A programmer's guide, with examples to try at the REPL, in reading order:
 - [Shaders](docs/SHADERS.md): Scheme on the GPU
 - [Environments](docs/ENVIRONMENTS.md): the tree of namespaces, sandboxes
 - [Threads](docs/THREADS.md): worklets, the crew, vats
+- [Chat](docs/CHAT.md): an agent that works in the world through a REPL
 - [Monitoring](docs/MONITORING.md): Monitor, the Pipeline, the profiler,
   the Debug REPL
 - [Internals](docs/INTERNALS.md): the boot chain, frames, the pacer

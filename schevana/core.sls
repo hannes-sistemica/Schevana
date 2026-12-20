@@ -20,6 +20,7 @@
     ;; system's figures
     platform-fact platform-windowing platform-gpu-api platform-predicates
     platform-process-bytes platform-machine-load now-ns now-ms thread-cpu-ns
+    platform-http-lines
     ;; (schevana core theme-table): the settings in effect, which drawing reads
     theme-rule? theme-rule call-with-theme theme theme-keys theme-part
     plist-has? plist-remove
@@ -190,6 +191,7 @@
                 rec-recordings rec-pixel-set! rec-image-rows!)
           (only (schevana core platform) platform-fact platform-windowing
                 platform-gpu-api platform-predicates platform-machine-load
+                platform-http-lines
                 thread-cpu-ns)
           (only (schevana core theme-table) theme-rule? theme-rule
                 call-with-theme theme theme-keys theme-part plist-has?
