@@ -202,6 +202,35 @@ an app defines belongs to the world ([APPS.md](APPS.md)). In a browser,
 the home is the user's own on the server, so their apps and data follow
 them ([CHAT.md](CHAT.md)).
 
+## Web pages
+
+With the demos' folder (`./desktop demo`) and Ladybird's bridge built
+([ladybird/README.md](../ladybird/README.md)), the Browser app shows web
+pages that Ladybird renders, and a program drives and reads them as a
+person would. Each of these acts on the Browser window, opening it if
+there is none, and waits for what it asks: run them as you run anything,
+in a process.
+
+```scheme no-run
+(browser-go! "https://ladybird.org")     ; loads, waits; => its URL, or #f
+(browser-title)                          ; => "Ladybird"
+(browser-text)                           ; the page's text, as a reader has it
+(browser-js "document.querySelectorAll('a').length")      ; => 89
+(browser-js "JSON.stringify([...document.querySelectorAll('nav a')]
+               .map(a => a.textContent.trim()))")         ; => a JSON text
+(browser-click! 374 36)                  ; in the page's pixels
+(browser-type! "lisp machines") (browser-key! 'return)
+(browser-scroll! 400)                    ; down 400 pixels
+(browser-back!) (browser-forward!) (browser-reload!) (browser-url)
+```
+
+`browser-js` runs its code as the page's console does and gives its
+value: a number, a boolean, a string, `null` or `undefined`, or `(object
+CLASS)`, whose contents `JSON.stringify` gives. A script finds where to
+click (`getBoundingClientRect`), or clicks itself (`a.click()`).
+`browser-go!`, `browser-text` and `browser-js` take a last argument, the
+milliseconds they may wait, and give `#f` once that has passed.
+
 ## Changing Schevana itself
 
 Schevana's own code, this chat's included, is a library like any other,

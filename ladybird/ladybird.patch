@@ -30,14 +30,14 @@ index 0f0325c2..e0232498 100644
      if (NOT APPLE)
          list(APPEND LADYBIRD_QT_COMPONENTS Positioning)
 diff --git a/Utilities/CMakeLists.txt b/Utilities/CMakeLists.txt
-index c45d94dc..e6d224d9 100644
+index c45d94dc..8da70eb9 100644
 --- a/Utilities/CMakeLists.txt
 +++ b/Utilities/CMakeLists.txt
 @@ -16,6 +16,7 @@ endif()
  ladybird_utility(test262-runner SOURCES test262-runner.cpp LIBS LibJSStandalone LibMain)
  ladybird_utility(dump-html-tokens SOURCES dump-html-tokens.cpp LIBS LibMain LibWeb)
  ladybird_utility(dump-html-tree SOURCES dump-html-tree.cpp LIBS LibMain LibWeb LibJS LibGC LibGfx LibIPC LibURL)
-+ladybird_utility(schevana-bridge SOURCES schevana-bridge.cpp LIBS LibMain LibCore LibGfx LibURL LibWeb LibWebView)
++ladybird_utility(schevana-bridge SOURCES schevana-bridge.cpp LIBS LibMain LibCore LibGfx LibIPC LibURL LibWeb LibWebView)
  
  if (CMAKE_SYSTEM_NAME STREQUAL "Linux")
      include(CheckCSourceCompiles)

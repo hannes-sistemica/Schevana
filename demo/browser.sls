@@ -8,10 +8,28 @@
 ;;; ladybird/build.sh builds it in a Ladybird checkout. A thread of the
 ;;; window's own reads what the bridge says and hands it to core1, the
 ;;; newest frame only, so that a slow world never piles frames up.
+;;;
+;;; A program drives the page as a person would, and reads it, from a
+;;; process (a REPL's, an agent's): each of these acts on the Browser
+;;; window, which it opens if there is none, and waits for what it asks.
+;;;
+;;;   (browser-go! "https://ladybird.org")   ; loads, waits; => its URL
+;;;   (browser-text)                          ; the page's text
+;;;   (browser-js "document.title")           ; => "Ladybird"
+;;;
+;;; browser-go!, browser-text and browser-js take a last argument, the ms
+;;; they may wait (30 s for a load, 10 s for an answer), and give #f once
+;;; that has passed.
+;;;   (browser-click! 100 200)                ; in the page's pixels
+;;;   (browser-type! "hello") (browser-key! 'return)
+;;;   (browser-scroll! 300) (browser-back!) (browser-url) (browser-title)
 
 (library (demo browser)
-  (export browser)
+  (export browser browser-back! browser-click! browser-forward! browser-go!
+          browser-js browser-key! browser-reload! browser-scroll!
+          browser-text browser-title browser-type! browser-url)
   (import (chezscheme) (schevana core)
+          (only (schevana base) string-split)
           (only (schevana kits pixmap) make-pixmap pixmap-draw pixmap-rows!)
           (only (schevana kits text) text-draw-centered)
           (only (schevana kits ui) make-ui ui-begin! ui-button
@@ -46,8 +64,8 @@
        (if (memq 'shift mods) 4 0) (if (memq 'super mods) 8 0)))
 
   (define browser-key-names
-    '((left . "ArrowLeft") (right . "ArrowRight") (up . "ArrowUp")
-      (down . "ArrowDown") (return . "Enter") (backspace . "Backspace")
+    '((left . "Left") (right . "Right") (up . "Up")
+      (down . "Down") (return . "Return") (backspace . "Backspace")
       (tab . "Tab") (escape . "Escape") (delete . "Delete") (home . "Home")
       (end . "End") (page-up . "PageUp") (page-down . "PageDown")
       (insert . "Insert")))
@@ -63,7 +81,25 @@
 
   (define (browser-load! win text)
     (window-set! win 'address text)
+    (window-set! win 'loading #t)
     (browser-say! win (string-append "load " text)))
+
+  ;; Hands the answer to the request id to whoever waits for it.
+  (define (browser-answer! win id value)
+    (let ([waiting (assoc id (window-ref win 'asked))])
+      (when waiting
+        (window-set! win 'asked (remq waiting (window-ref win 'asked)))
+        ((cdr waiting) value))))
+
+  ;; A value the page's console gave, as Scheme has it: a number, a
+  ;; boolean, a string, null or undefined (symbols), or (object CLASS).
+  (define (browser-value type text)
+    (cond [(string=? type "number") (or (string->number text) text)]
+          [(string=? type "boolean") (string=? text "true")]
+          [(string=? type "null") 'null]
+          [(string=? type "undefined") 'undefined]
+          [(string=? type "object") (list 'object text)]
+          [else text]))
 
   ;; Takes a message the bridge sent, on core1.
   (define (browser-message! win kind data)
@@ -86,7 +122,32 @@
        (window-set! win 'title (utf8->string data))]
       [(string=? kind "URL_")
        (window-set! win 'address (utf8->string data))]
-      [(string=? kind "LOAD") (window-set! win 'loading #f)]
+      [(string=? kind "LOAD")
+       (window-set! win 'loading #f)
+       (browser-answer! win 'load (window-ref win 'address))]
+      [(string=? kind "PTXT")
+       (let* ([text (utf8->string data)]
+              [nl (let loop ([i 0])
+                    (cond [(= i (string-length text)) i]
+                          [(char=? (string-ref text i) #\newline) i]
+                          [else (loop (+ i 1))]))])
+         (browser-answer! win (string->number (substring text 0 nl))
+                          (if (< nl (string-length text))
+                              (substring text (+ nl 1) (string-length text))
+                              "")))]
+      [(string=? kind "JSRS")
+       (let ([parts (string-split (utf8->string data) #\tab)])
+         (when (>= (length parts) 2)
+           (browser-answer!
+            win (string->number (car parts))
+            (browser-value (cadr parts)
+                           (if (> (length parts) 2)
+                               (apply string-append
+                                      (cons (caddr parts)
+                                            (map (lambda (p)
+                                                   (string-append "\t" p))
+                                                 (cdddr parts))))
+                               "")))))]
       [(string=? kind "CURS")
        (window-set! win 'cursor
                     (let ([name (utf8->string data)])
@@ -151,11 +212,14 @@
       (fill-box 0 0 w h 'bg-0)
       (cond
         [(window-ref win 'gone)
-         (text-draw-centered 0 top w (- h top)
-                             (format "no Ladybird here: ~a didn't start \
-                                      (ladybird/build.sh builds it)"
-                                     (browser-bridge))
-                             'text-dim 'ui)]
+         (let ([mid (+ top (quotient (- h top) 2))])
+           (text-draw-centered 0 (- mid 24) w 24
+                               "No Ladybird here: its bridge didn't start."
+                               'text-dim 'ui)
+           (text-draw-centered 0 mid w 24
+                               "Set SCHEVANA_LADYBIRD_BRIDGE, or build it \
+                                with ladybird/build.sh."
+                               'text-faint 'ui))]
         [pm (pixmap-draw pm 0 top w (- h top))]
         [else (text-draw-centered 0 top w (- h top) "Loading…" 'text-faint
                                   'ui)])
@@ -180,10 +244,12 @@
       (apply open-window "Browser"
         'size '(900 . 640)
         'address url 'pixmap #f 'to #f 'gone #f 'page-size #f
+        'asked '() 'next-id 0 'pointer #f 'loading #t
         'draw (lambda (win w h) (browser-draw win w h))
         'mouse-move (lambda (win x y)
                       (if (page? y)
                           (let-values ([(px py) (browser-point x y)])
+                            (window-set! win 'pointer (cons px py))
                             (browser-say! win (format "move ~a ~a ~a 0" px py
                                                       (window-ref win
                                                                   'buttons))))
@@ -210,8 +276,10 @@
                                                      button))))
                         ((ui-on 'mouse-up) win x y button)))
         'wheel (lambda (win dx dy)
-                 (browser-say! win (format "wheel 10 10 ~a ~a 0"
-                                           (* -40 dx) (* -40 dy))))
+                 (let ([at (or (window-ref win 'pointer) '(10 . 10))])
+                   (browser-say! win (format "wheel ~a ~a ~a ~a 0"
+                                             (car at) (cdr at)
+                                             (* -40 dx) (* -40 dy)))))
         'key (lambda (win key mods)
                (let ([name (assq key browser-key-names)])
                  (cond
@@ -236,6 +304,121 @@
                    (when to (guard (e [#t #f]) (close-port to)))))
         'buttons 0
         (list 'ui ui))))
+
+;;; ---------------------------------------------------------------- a program's
+  ;;; The page, driven and read from a process.
+
+  ;; How long a load and an answer may take, by default.
+  (define browser-load-ms 30000)
+  (define browser-answer-ms 10000)
+
+  ;; The Browser window, opened if there is none.
+  (define (browser-window)
+    (let ([win (or (find-window 'browser) (browser))])
+      (when (window-ref win 'gone)
+        (errorf 'browser "no Ladybird here: ~a didn't start" (browser-bridge)))
+      win))
+
+  ;; Says line (made from a request id by make-line) to the bridge, and
+  ;; waits until the answer to that id comes, or ms pass (then #f).
+  (define (browser-ask! win make-line ms)
+    (proc-wait 'browser
+      (lambda (done)
+        (let ([id (+ 1 (window-ref win 'next-id))] [over #f])
+          (define (finish value)
+            (unless over
+              (set! over #t)
+              (done value)))
+          (window-set! win 'next-id id)
+          (window-set! win 'asked (cons (cons id finish)
+                                        (window-ref win 'asked)))
+          (browser-say! win (make-line id))
+          (after ms (lambda () (browser-answer! win id #f)))))))
+
+  ;; Says line, then waits until the page has loaded, or ms pass; returns
+  ;; the page's URL, or #f.
+  (define (browser-say-and-load! win line ms)
+    (proc-wait 'browser
+      (lambda (done)
+        (let ([over #f])
+          (define (finish value)
+            (unless over (set! over #t) (done value)))
+          (window-set! win 'asked (cons (cons 'load finish)
+                                        (remp (lambda (a) (eq? (car a) 'load))
+                                              (window-ref win 'asked))))
+          (line)
+          (after ms (lambda () (browser-answer! win 'load #f)))))))
+
+  (define (browser-go! url . ms)
+    (let ([win (browser-window)])
+      (browser-say-and-load! win (lambda () (browser-load! win url))
+                             (if (pair? ms) (car ms) browser-load-ms))))
+
+  (define (browser-back!)
+    (let ([win (browser-window)])
+      (browser-say-and-load! win (lambda () (browser-say! win "back"))
+                             browser-load-ms)))
+
+  (define (browser-forward!)
+    (let ([win (browser-window)])
+      (browser-say-and-load! win (lambda () (browser-say! win "forward"))
+                             browser-load-ms)))
+
+  (define (browser-reload!)
+    (let ([win (browser-window)])
+      (browser-say-and-load! win (lambda () (browser-say! win "reload"))
+                             browser-load-ms)))
+
+  (define (browser-url) (window-ref (browser-window) 'address))
+  (define (browser-title) (window-ref (browser-window) 'title))
+
+  ;; The page's text, as its reader would have it.
+  (define (browser-text . ms)
+    (let ([win (browser-window)])
+      (browser-ask! win (lambda (id) (format "pagetext ~a" id))
+                    (if (pair? ms) (car ms) browser-answer-ms))))
+
+  ;; Runs code in the page, as its console would, and returns its value
+  ;; (browser-value). An object comes as (object CLASS): JSON.stringify
+  ;; gives its contents.
+  (define (browser-js code . ms)
+    (let ([win (browser-window)]
+          [line (apply string-append
+                       (map (lambda (c) (if (char=? c #\newline) "\\n"
+                                            (string c)))
+                            (string->list code)))])
+      (browser-ask! win (lambda (id) (format "js ~a ~a" id line))
+                    (if (pair? ms) (car ms) browser-answer-ms))))
+
+  ;; A press and release of the primary button at x, y, in the page's
+  ;; pixels.
+  (define (browser-click! x y)
+    (let ([win (browser-window)])
+      (browser-say! win (format "move ~a ~a 0 0" x y))
+      (browser-say! win (format "down ~a ~a 1 1 0 1" x y))
+      (browser-say! win (format "up ~a ~a 1 0 0" x y))))
+
+  (define (browser-type! text)
+    (let ([win (browser-window)])
+      (string-for-each
+       (lambda (c) (browser-say! win (format "text ~a 0" (char->integer c))))
+       text)))
+
+  ;; A key by Schevana's name for it (return, left, ...) or Ladybird's.
+  (define (browser-key! key)
+    (let ([win (browser-window)]
+          [name (cond [(assq key browser-key-names) => cdr]
+                      [(symbol? key) (symbol->string key)]
+                      [else key])])
+      (browser-say! win (format "key down ~a 0" name))
+      (browser-say! win (format "key up ~a 0" name))))
+
+  ;; Scrolls the page by dy pixels (down when positive), where the pointer
+  ;; was last, or near the top left.
+  (define (browser-scroll! dy)
+    (let* ([win (browser-window)]
+           [at (or (window-ref win 'pointer) '(10 . 10))])
+      (browser-say! win (format "wheel ~a ~a 0 ~a 0" (car at) (cdr at) dy))))
 
   ;; The app's icon: a globe, its meridian and its equator.
   (define (browser-draw-icon x y s flags)
