@@ -28,6 +28,12 @@ int FcPatternGetString(void *, const char *, int, const char **);
 int FcPatternGetInteger(void *, const char *, int, int *);
 void FcPatternDestroy(void *);
 
+int web_http_open(const char *, const char *, const char *, const void *,
+                  size_t);
+int web_http_read(int, void *, int);
+int web_http_status(int);
+void web_http_close(int);
+
 #define NAMES(X)                                                          \
   X(close) X(uname) X(getpid) X(socket) X(bind)          \
   X(listen) X(accept) X(recv) X(send) X(poll) X(signal)                   \
@@ -80,7 +86,8 @@ void FcPatternDestroy(void *);
   X(SDL_BindGPUComputeStorageBuffers) X(SDL_DispatchGPUCompute)           \
   X(SDL_GenerateMipmapsForGPUTexture) X(SDL_SubmitGPUCommandBuffer)       \
   X(SDL_SubmitGPUCommandBufferAndAcquireFence) X(SDL_QueryGPUFence)       \
-  X(SDL_WaitForGPUFences) X(SDL_ReleaseGPUFence) X(SDL_WaitForGPUIdle)
+  X(SDL_WaitForGPUFences) X(SDL_ReleaseGPUFence) X(SDL_WaitForGPUIdle)     \
+  X(web_http_open) X(web_http_read) X(web_http_status) X(web_http_close)
 
 #define REGISTER(name) Sforeign_symbol(#name, (void *)name);
 

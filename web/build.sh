@@ -2,7 +2,8 @@
 # Builds Schevana for the browser into web/out: index.html, its script, its
 # WebAssembly and its data (the tree, its libraries compiled for the page,
 # Chez's boot files and the fonts). See web/README.md for what it needs.
-# SCHEVANA_WEB_CHECKS=1 builds with Emscripten's assertions and stack checks.
+# SCHEVANA_WEB_CHECKS=1 builds with Emscripten's assertions, stack checks and
+# function names, and SCHEVANA_WEB_OUT names another folder to build into.
 set -e
 
 here=$(cd "$(dirname "$0")" && pwd)
@@ -13,19 +14,19 @@ machine=tpb64l
 ffi=${LIBFFI_PREFIX:-$tools/prefix64}
 sdl=${SDL3_INCLUDE:-$tools/sdl3/include}
 fonts=${SCHEVANA_FONTS:-/usr/share/fonts/truetype/dejavu}
-out=$here/out
-build=$here/out/build
+out=${SCHEVANA_WEB_OUT:-$here/out}
+build=$out/build
 
 source "$tools/emsdk/emsdk_env.sh" >/dev/null 2>&1
 
 mkdir -p "$build" "$out"
 
 flags="-O2 -pthread -sMEMORY64=1 -sUSE_FREETYPE=1 -I$sdl -I$chez/boot/$machine"
-for f in main gpu sdl fontconfig; do
+for f in main gpu sdl fontconfig http; do
   emcc $flags -c "$here/$f.c" -o "$build/$f.o"
 done
 
-link="$build/main.o $build/gpu.o $build/sdl.o $build/fontconfig.o
+link="$build/main.o $build/gpu.o $build/sdl.o $build/fontconfig.o $build/http.o
   $chez/boot/$machine/libkernel.a $chez/lz4/lib/liblz4.a -L$ffi/lib -lffi
   -O2 -pthread -sMEMORY64=1 -sUSE_FREETYPE=1 -sUSE_ZLIB=1 -sWASM_BIGINT
   -sALLOW_MEMORY_GROWTH=1 -sMAXIMUM_MEMORY=4GB -sSTACK_SIZE=8MB

@@ -98,7 +98,12 @@ struct SDL_GPUTransferBuffer {
   uint8_t *memory;
   SDL_GPUTransferBuffer *next;
 };
-struct SDL_GPUFence { _Atomic uint32_t done; };
+// The page sets done once the GPU has finished, whenever that is: a fence
+// released before then, as SDL allows, is freed only once it is done.
+struct SDL_GPUFence {
+  _Atomic uint32_t done;
+  SDL_GPUFence *next;
+};
 struct SDL_GPURenderPass { SDL_GPUCommandBuffer *cb; };
 struct SDL_GPUComputePass { SDL_GPUCommandBuffer *cb; };
 struct SDL_GPUCopyPass { SDL_GPUCommandBuffer *cb; };
@@ -120,6 +125,7 @@ static Stream made, released;
 static _Atomic uint32_t next_id = 2;
 static SDL_GPUCommandBuffer *spare;
 static SDL_GPUTransferBuffer *releasing;
+static SDL_GPUFence *releasing_fences;
 
 static void free_released(void);
 
@@ -335,6 +341,16 @@ SDL_GPUTransferBuffer *SDL_CreateGPUTransferBuffer(
 }
 
 static void free_released(void) {
+  SDL_GPUFence **f = &releasing_fences;
+  while (*f) {
+    SDL_GPUFence *fence = *f;
+    if (atomic_load(&fence->done)) {
+      *f = fence->next;
+      free(fence);
+    } else {
+      f = &fence->next;
+    }
+  }
   SDL_GPUTransferBuffer **at = &releasing;
   while (*at) {
     SDL_GPUTransferBuffer *t = *at;
@@ -389,12 +405,24 @@ static void command_buffer_done(SDL_GPUCommandBuffer *cb) {
 
 // One canvas texture a refresh: waits for the page's next animation frame,
 // or gives no texture when none comes (a hidden tab), as SDL does for a
-// minimized window.
+// minimized window. Nor is there one while the GPU hasn't finished the last
+// frame: a slow GPU (a software one) would otherwise queue frames in the
+// browser's GPU process, which the browser's own window needs too.
 bool SDL_AcquireGPUSwapchainTexture(SDL_GPUCommandBuffer *cb,
                                     SDL_Window *window,
                                     SDL_GPUTexture **texture, Uint32 *w,
                                     Uint32 *h) {
   static uint32_t last;
+  uint32_t busy = atomic_load(&web_state.frames_busy);
+  if (busy > 0) {
+    emscripten_futex_wait((void *)&web_state.frames_busy, busy, 100);
+    if (atomic_load(&web_state.frames_busy) > 0) {
+      *texture = NULL;
+      if (w) *w = 0;
+      if (h) *h = 0;
+      return true;
+    }
+  }
   uint32_t now = atomic_load(&web_state.frame_tick);
   if (now == last) {
     emscripten_futex_wait((void *)&web_state.frame_tick, now, 250);
@@ -674,7 +702,13 @@ bool SDL_WaitForGPUFences(SDL_GPUDevice *device, bool all,
   }
 }
 
-void SDL_ReleaseGPUFence(SDL_GPUDevice *device, SDL_GPUFence *f) { free(f); }
+void SDL_ReleaseGPUFence(SDL_GPUDevice *device, SDL_GPUFence *f) {
+  pthread_mutex_lock(&device_lock);
+  f->next = releasing_fences;
+  releasing_fences = f;
+  free_released();
+  pthread_mutex_unlock(&device_lock);
+}
 
 bool SDL_WaitForGPUIdle(SDL_GPUDevice *device) {
   struct SDL_GPUFence f = {0};

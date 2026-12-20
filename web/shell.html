@@ -45,19 +45,49 @@ function log(text, kind) {
   return line;
 }
 
-// The log also goes to the server, which serve.py keeps (client-log.txt):
-// a tablet's page has no console to read.
+// The log also goes to the server, which serve.py keeps by session
+// (client-log.txt, and /clients): a tablet's page has no console to read.
+const session = Math.random().toString(36).slice(2, 10);
 let reported = [], reporting = null;
 function report(line) {
   reported.push(line);
   if (reporting) return;
   reporting = setTimeout(() => {
-    const body = reported.join('\n');
+    const lines = reported;
     reported = [];
     reporting = null;
-    fetch('log', { method: 'POST', body, keepalive: true }).catch(() => {});
+    fetch('log', { method: 'POST', keepalive: true,
+                   body: JSON.stringify({ session, lines }) }).catch(() => {});
   }, 200);
 }
+
+// Every two seconds, how the page is doing: its state, the frames shown
+// and the GPU's runs and fences since the last report (library.js), the
+// size of its memory. A page that stops reporting has stopped.
+let state = 'loading', errors = 0, framesBefore = 0, gpuName = '';
+function telemetry() {
+  const stats = web.stats || {};
+  const frames = web.frames || 0;
+  const body = {
+    session, state, errors,
+    agent: navigator.userAgent, gpu: gpuName, ratio: devicePixelRatio,
+    size: [canvas.width, canvas.height], hidden: document.hidden,
+    uptime: Math.round(performance.now() - bootStart),
+    frames: frames - framesBefore,
+    runs: stats.runs || 0, runMs: stats.runMs || 0, runMax: stats.runMax || 0,
+    fences: stats.fences || 0, fenceMs: stats.fenceMs || 0,
+    fenceMax: stats.fenceMax || 0, slow: stats.slow || 0,
+    memory: typeof HEAPU8 === 'undefined' ? 0 : HEAPU8.length,
+    gpuMemory: web.heldBytes ? Object.values(web.heldBytes).reduce((a, b) => a + b, 0) : 0,
+    gpuHeld: web.held ? web.held() : '',
+  };
+  framesBefore = frames;
+  for (const k of ['runs', 'runMs', 'runMax', 'fences', 'fenceMs', 'fenceMax', 'slow'])
+    if (k in stats) stats[k] = 0;
+  fetch('telemetry', { method: 'POST', keepalive: true, body: JSON.stringify(body) })
+    .catch(() => {});
+}
+setInterval(telemetry, 2000);
 
 function describe(e) {
   if (!e) return String(e);
@@ -67,6 +97,8 @@ function describe(e) {
 
 function fail(text) {
   failed = true;
+  errors += 1;
+  state = 'failed';
   boot.classList.remove('done');
   log(text, 'bad');
 }
@@ -74,6 +106,7 @@ function fail(text) {
 function booting(done) {
   if (booted) return;
   booted = true;
+  state = 'up';
   boot.classList.add('up');
   log(done, 'ok');
   if (!params.has('log') && !failed) setTimeout(() => boot.classList.add('done'), 400);
@@ -153,6 +186,7 @@ var Module = {
   printErr: (t) => {
     if (!booted) { console.log(t); log(t); return; }
     console.error(t);
+    errors += 1;
     log(t, 'bad');
     boot.classList.remove('done');
   },
@@ -169,6 +203,7 @@ var Module = {
   },
   preRun: [() => {
     if (params.has('checkheap')) Module.ENV.SCHEVANA_CHECK_HEAP = '1';
+    if (params.has('model')) Module.ENV.LLM_MODEL = params.get('model');
     log('the runtime is loaded; asking for a GPU');
     Module.addRunDependency('webgpu');
     startGPU().then(() => Module.removeRunDependency('webgpu'),
@@ -185,7 +220,11 @@ async function startGPU() {
   if (!navigator.gpu) throw new Error('this browser has no navigator.gpu');
   if (!crossOriginIsolated)
     throw new Error('the page must be served with COOP and COEP headers (web/serve.py)');
-  const adapter = await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' });
+  // The GPU that drives the display, unless ?gpu=high asks for the fast
+  // one: on a laptop with two, frames from the other must cross to the
+  // display's, which loses the device on some (NVIDIA's beside AMD's).
+  const adapter = await navigator.gpu.requestAdapter({
+    powerPreference: params.get('gpu') === 'high' ? 'high-performance' : 'low-power' });
   if (!adapter) {
     if (/Linux/.test(navigator.userAgent) && !/Android/.test(navigator.userAgent))
       throw new Error('no adapter. Chrome on Linux gives one only with WebGPU switched on: ' +
@@ -195,14 +234,18 @@ async function startGPU() {
     throw new Error('no adapter');
   }
   const info = adapter.info || {};
-  log('GPU: ' + [info.vendor, info.architecture, info.description]
-                  .filter(Boolean).join(' ') + (adapter.isFallbackAdapter ? ' (fallback)' : ''));
+  gpuName = [info.vendor, info.architecture, info.description].filter(Boolean).join(' ') +
+            (adapter.isFallbackAdapter || /swiftshader/i.test(info.architecture || '')
+             ? ' (software)' : '');
+  log('GPU: ' + gpuName);
+  state = 'booting';
   web.adapter = adapter;
   web.device = await adapter.requestDevice({
     requiredLimits: { maxStorageBuffersPerShaderStage:
                         Math.min(10, adapter.limits.maxStorageBuffersPerShaderStage) } });
   web.device.lost.then((info) =>
-    fail('The GPU device was lost (' + info.reason + '): ' + info.message));
+    fail('The GPU device was lost (' + info.reason + '): ' + info.message +
+         (web.held ? '\nGPU memory the page held: ' + web.held() : '')));
   web.device.addEventListener('uncapturederror', (e) =>
     console.error('schevana: WebGPU', e.error.message));
   web.context = canvas.getContext('webgpu');
@@ -214,6 +257,7 @@ async function startGPU() {
 
 function startEvents() {
   const at = Number(Module._web_state_address());
+  web.stateAt = at;
   const I = (k) => at / 4 + k;  // web_state's fields, in web.h's order
   const FRAME = 0, PW = 1, PH = 2, CW = 3, CH = 4, SCALE = 5, HIDDEN = 6,
         FULL = 7, DARK = 8, REFRESH = 9, SW = 10, SH = 11;

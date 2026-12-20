@@ -4,8 +4,32 @@
 // shell.html makes them before Schevana starts.
 
 addToLibrary({
-  $Web__postset: 'Web.ops = Web.makeOps();',
+  $Web__postset: 'Web.ops = Web.makeOps(); if (Module.web) { Module.web.stats = Web.stats; Module.web.held = Web.heldText; Module.web.heldBytes = Web.held; }',
   $Web: {
+    // What the page reports to its server (shell.html): GPU runs and the
+    // time each took on the main thread, and fences and how long their
+    // work took, since the last report.
+    stats: { runs: 0, runMs: 0, runMax: 0, fences: 0, fenceMs: 0, fenceMax: 0,
+             slow: 0 },
+
+    // The GPU memory the page holds, by kind, in bytes, and the largest
+    // allocations; the page reports it, and logs it when the device is lost.
+    held: { buffer: 0, texture: 0, staging: 0, readback: 0, uniform: 0 },
+    largest: [],
+    hold(kind, bytes, what) {
+      Web.held[kind] += bytes;
+      if (bytes > 0) {
+        Web.largest.push([bytes, kind + ' ' + what]);
+        Web.largest.sort((a, b) => b[0] - a[0]);
+        Web.largest.length = Math.min(Web.largest.length, 8);
+      }
+    },
+    heldText() {
+      const mb = (b) => (b / 1048576).toFixed(1) + ' MB';
+      return Object.entries(Web.held).map(([k, v]) => k + ' ' + mb(v)).join(', ') +
+             '; largest: ' + Web.largest.map(([b, w]) => w + ' ' + mb(b)).join(', ');
+    },
+
     objects: new Map(),
     layouts: new Map(),
     chunks: [],
@@ -87,6 +111,7 @@ addToLibrary({
       if (!c || c.used + Web.UNIFORM_WINDOW > Web.CHUNK) {
         c = Web.chunks[run.chunks.length];
         if (!c) {
+          Web.hold('uniform', Web.CHUNK, 'chunk');
           c = { buffer: Module.web.device.createBuffer({ size: Web.CHUNK,
                   usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST }),
                 data: new Uint8Array(Web.CHUNK), used: 0, n: Web.chunks.length };
@@ -223,7 +248,9 @@ addToLibrary({
       };
       ops[4] = (w, a, run) => {  // buffer
         const size = Math.max(4, (w[a + 1] + 3) & ~3);
-        Web.objects.set(w[a], { size, buffer: Module.web.device.createBuffer({ size,
+        Web.hold('buffer', size, 'buffer');
+        Web.objects.set(w[a], { size, bytes: size, kind: 'buffer',
+          buffer: Module.web.device.createBuffer({ size,
           usage: GPUBU.STORAGE | GPUBU.COPY_SRC | GPUBU.COPY_DST }) });
       };
       ops[5] = (w, a, run) => {  // texture
@@ -231,8 +258,12 @@ addToLibrary({
         let usage = GPUTU.TEXTURE_BINDING | GPUTU.COPY_SRC | GPUTU.COPY_DST;
         if ((w[a + 2] & 2) || levels > 1) usage |= GPUTU.RENDER_ATTACHMENT;
         if (w[a + 2] & 48) usage |= GPUTU.STORAGE_BINDING;
-        Web.objects.set(w[a], { format, texture: Module.web.device.createTexture({
-          size: [w[a + 3], w[a + 4]], format, mipLevelCount: levels, usage }) });
+        const bytes = Math.round(w[a + 3] * w[a + 4] * Web.texelBytes[format] *
+                                 (levels > 1 ? 4 / 3 : 1));
+        Web.hold('texture', bytes, `texture ${w[a + 3]}×${w[a + 4]} ${format} ×${levels}`);
+        Web.objects.set(w[a], { format, bytes, kind: 'texture',
+          texture: Module.web.device.createTexture({
+            size: [w[a + 3], w[a + 4]], format, mipLevelCount: levels, usage }) });
       };
       ops[7] = (w, a, run) => {  // release
         const o = Web.objects.get(w[a]);
@@ -268,14 +299,18 @@ addToLibrary({
         const at = w[a + 3] + w[a + 4] * 4294967296;
         const back = Module.web.device.createBuffer({ size,
           usage: GPUBU.MAP_READ | GPUBU.COPY_DST });
+        Web.hold('readback', size, 'buffer read');
         Web.endPass(run);
         run.encoder.copyBufferToBuffer(o.buffer, w[a + 1], back, 0, size);
         const n = w[a + 2];
         const pending = w[a + 5] + w[a + 6] * 4294967296;
         run.downloads.push(() => back.mapAsync(GPUMapMode.READ).then(() => {
           HEAPU8.set(new Uint8Array(back.getMappedRange(), 0, n), at);
+        }).finally(() => {
           back.destroy();
-        }).finally(() => Atomics.sub(HEAP32, pending / 4, 1)));
+          Web.held.readback -= size;
+          Atomics.sub(HEAP32, pending / 4, 1);
+        }));
       };
       ops[13] = (w, a, run) => {  // download from a texture
         const texture = Web.texture(w[a], run);
@@ -284,8 +319,10 @@ addToLibrary({
         const texel = Web.texelBytes[format];
         const pitch = (width * texel + 255) & ~255;
         const at = w[a + 7] + w[a + 8] * 4294967296;
-        const back = Module.web.device.createBuffer({ size: Math.max(4, pitch * height),
+        const backSize = Math.max(4, pitch * height);
+        const back = Module.web.device.createBuffer({ size: backSize,
           usage: GPUBU.MAP_READ | GPUBU.COPY_DST });
+        Web.hold('readback', backSize, `texture read ${width}×${height}`);
         Web.endPass(run);
         run.encoder.copyTextureToBuffer(
           { texture, mipLevel: w[a + 1], origin: [w[a + 2], w[a + 3]] },
@@ -295,8 +332,11 @@ addToLibrary({
           const from = new Uint8Array(back.getMappedRange());
           for (let y = 0; y < height; y++)
             HEAPU8.set(from.subarray(y * pitch, y * pitch + width * texel), at + y * row);
+        }).finally(() => {
           back.destroy();
-        }).finally(() => Atomics.sub(HEAP32, pending / 4, 1)));
+          Web.held.readback -= backSize;
+          Atomics.sub(HEAP32, pending / 4, 1);
+        }));
       };
       ops[14] = (w, a, run) => {  // begin a render pass
         Web.endPass(run);
@@ -422,13 +462,22 @@ addToLibrary({
       return at;
     },
 
+    // A run or a fence that took long, with what the run held: shaders and
+    // pipelines made, draws, uploads.
+    warnSlow(what, run) {
+      Web.stats.slow += 1;
+      const counts = {};
+      for (const op of run.trace) counts[op] = (counts[op] || 0) + 1;
+      console.warn('schevana: ' + what + ' (ops ' + JSON.stringify(counts) + ')');
+    },
+
     runStream(words, run) {
       let at = 0;
       while (at < words.length) {
         const head = words[at];
         const op = head & 255, n = head >>> 8;
         const f = Web.ops[op];
-        if (Module.web.debug) run.trace.push(op);
+        run.trace.push(op);
         if (f) f(words, at + 1, run, n - 1);
         else Web.warn('unknown op ' + op);
         at += n;
@@ -441,6 +490,7 @@ addToLibrary({
   web_gpu_run__sig: 'vppppppp',
   web_gpu_run: (made, madeN, cmd, cmdN, gone, goneN, fence) => {
     const device = Module.web.device;
+    const started = performance.now();
     const words = (p, n) => new Uint32Array(HEAPU32.buffer, p, n).slice();
     const run = { encoder: device.createCommandEncoder(), pass: null, pipeline: null,
                   staging: null, staged: null, stagedAt: 0,
@@ -456,6 +506,7 @@ addToLibrary({
       if (staging) {
         run.staging = device.createBuffer({ size: staging, usage: GPUBufferUsage.COPY_SRC,
                                             mappedAtCreation: true });
+        Web.hold('staging', staging, 'uploads');
         run.staged = new Uint8Array(run.staging.getMappedRange());
         run.stagedAt = 0;
       }
@@ -469,23 +520,125 @@ addToLibrary({
       console.error('schevana: web_gpu_run', e);
     }
     if (Module.web.debug) console.log('run: ' + run.trace.join(' '));
+    const took = performance.now() - started;
+    Web.stats.runs += 1;
+    Web.stats.runMs += took;
+    Web.stats.runMax = Math.max(Web.stats.runMax, took);
+    if (took > 100) Web.warnSlow('a GPU run took ' + Math.round(took) + ' ms', run);
     const loads = run.downloads.map(f => f());
     const done = device.queue.onSubmittedWorkDone();
+    // the frame's work counts as busy until done (web.h, frames_busy)
+    const busy = run.canvasTexture && Module.web.stateAt
+      ? Module.web.stateAt / 4 + 12 : null;
+    if (busy !== null) {
+      Atomics.add(HEAP32, busy, 1);
+      done.finally(() => {
+        Atomics.sub(HEAP32, busy, 1);
+        Atomics.notify(HEAP32, busy);
+      });
+    }
     done.then(() => {
-      if (run.staging) run.staging.destroy();
+      if (run.staging) {
+        run.staging.destroy();
+        Web.held.staging -= run.staging.size;
+      }
       for (const o of run.gone) {
         if (o.buffer) o.buffer.destroy();
         if (o.texture) o.texture.destroy();
+        if (o.kind) Web.held[o.kind] -= o.bytes;
       }
     });
     if (fence) {
-      Promise.all([done, ...loads]).catch(e => console.error('schevana: fence', e))
+      Promise.all([done, ...loads])
+        .then(() => {
+          const waited = performance.now() - started;
+          Web.stats.fences += 1;
+          Web.stats.fenceMs += waited;
+          Web.stats.fenceMax = Math.max(Web.stats.fenceMax, waited);
+          if (waited > 500) Web.warnSlow('a fence took ' + Math.round(waited) + ' ms', run);
+        }).catch(e => console.error('schevana: fence', e))
         .finally(() => {
           Atomics.store(HEAP32, fence / 4, 1);
           Atomics.notify(HEAP32, fence / 4);
         });
     }
   },
+
+  $WebHttp: { next: 1, responses: new Map() },
+
+  // A response's bytes, as they come, for web/http.c: each one counts up
+  // tick, on which a reader waits.
+  web_http_start__deps: ['$WebHttp'],
+  web_http_start__proxy: 'sync',
+  web_http_start__sig: 'ipppppp',
+  web_http_start: (method, url, headers, body, n, tick) => {
+    const handle = WebHttp.next++;
+    const r = { chunks: [], done: false, failed: false, status: 0 };
+    WebHttp.responses.set(handle, r);
+    const told = () => {
+      Atomics.add(HEAP32, tick / 4, 1);
+      Atomics.notify(HEAP32, tick / 4);
+    };
+    const names = {};
+    for (const line of UTF8ToString(headers).split('\n')) {
+      const at = line.indexOf(':');
+      if (at > 0) names[line.slice(0, at).trim()] = line.slice(at + 1).trim();
+    }
+    fetch(UTF8ToString(url), { method: UTF8ToString(method), headers: names,
+                               body: n ? HEAPU8.slice(body, body + n) : undefined })
+      .then(async (response) => {
+        r.status = response.status;
+        const reader = response.body.getReader();
+        for (;;) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          r.chunks.push(value);
+          told();
+        }
+      })
+      .catch((e) => {
+        r.failed = true;
+        console.warn('schevana: fetch', e);
+      })
+      .finally(() => {
+        r.done = true;
+        told();
+      });
+    return handle;
+  },
+
+  // Puts the response's next bytes in buffer: how many, 0 at its end, -1
+  // where it failed, -2 while it has none yet.
+  web_http_take__deps: ['$WebHttp'],
+  web_http_take__proxy: 'sync',
+  web_http_take__sig: 'iipi',
+  web_http_take: (handle, buffer, capacity) => {
+    const r = WebHttp.responses.get(handle);
+    if (!r) return -1;
+    if (r.chunks.length) {
+      const c = r.chunks[0];
+      const n = Math.min(capacity, c.length);
+      HEAPU8.set(c.subarray(0, n), buffer);
+      if (n < c.length) r.chunks[0] = c.subarray(n);
+      else r.chunks.shift();
+      return n;
+    }
+    if (r.done) return r.failed ? -1 : 0;
+    return -2;
+  },
+
+  web_http_status__deps: ['$WebHttp'],
+  web_http_status__proxy: 'sync',
+  web_http_status__sig: 'ii',
+  web_http_status: (handle) => {
+    const r = WebHttp.responses.get(handle);
+    return r ? r.status : 0;
+  },
+
+  web_http_close__deps: ['$WebHttp'],
+  web_http_close__proxy: 'sync',
+  web_http_close__sig: 'vi',
+  web_http_close: (handle) => { WebHttp.responses.delete(handle); },
 
   web_set_title__proxy: 'sync',
   web_set_title__sig: 'vp',

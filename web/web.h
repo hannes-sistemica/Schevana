@@ -14,6 +14,7 @@ struct web_state {
   int32_t dark;                 // prefers-color-scheme: dark
   int32_t refresh_milli;        // the animation frames' rate, in mHz
   int32_t screen_w, screen_h;
+  _Atomic uint32_t frames_busy;  // canvas frames the GPU hasn't finished
 };
 
 extern struct web_state web_state;

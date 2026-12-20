@@ -69,7 +69,10 @@ or HTTPS), and threads only to a page served with COOP and COEP, which
 (each step, Chez's own output, and what stopped it, if anything did) until
 the first frame; `?log` keeps it up. `?arg=demo` adds the demos' folder,
 as `./desktop demo` does; `?debug` logs each GPU run's ops to the console; `?checkheap` has Chez
-check its heap after every collection.
+check its heap after every collection; `?model=NAME` is the model the
+Chat app asks (LLM_MODEL), through serve.py's relay; `?gpu=high` asks for
+the fast GPU of a machine with two, where the page otherwise takes the
+one that drives the display.
 
 Chrome on Linux gives WebGPU an adapter only with it switched on:
 "Unsafe WebGPU Support" and "Vulkan" in chrome://flags.
