@@ -45,6 +45,17 @@ Then the model is asked again with that answer, up to 16 times a turn
 (`chat-most-steps`), until it answers in words alone. Its text and its
 reasoning show as they stream in.
 
+## What's kept
+
+The conversation is kept in `~/.schevana-chat.ss` after every turn, and a
+chat opened again, in this session or a later one, goes on from it;
+Ctrl+L starts a new one. What the agent only defines at the REPL is gone
+when the world restarts, as yours is; what should last it writes as files
+under `~/.schevana.d`, which load at every start
+([APPS.md](APPS.md)). In a browser, the home is the user's on the server
+that serves the page, so all of it follows them to any browser
+([web/README.md](../web/README.md)).
+
 The agent has the world's whole power, as a REPL does: it can redefine
 the core, and outside a browser it can read and write your files. Watch
 what it runs, and stop a turn that goes somewhere you didn't mean.

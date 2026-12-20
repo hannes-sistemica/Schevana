@@ -109,6 +109,11 @@
 
 (define chat-test-done '((role . "assistant") (content . "All done.")))
 
+;; A chat window with no conversation kept from before.
+(define (chat-test-fresh)
+  (when (file-exists? *chat-file*) (delete-file *chat-file*))
+  (chat))
+
 (define (chat-test-turn! win text)
   (let ([c (window-ref win 'state)])
     (chat-input-set! c text)
@@ -118,7 +123,7 @@
 (let ([sent (chat-test-model!
              (list (chat-test-call "c1" "(display \"hi\")\n(+ 1 2)")
                    chat-test-done))]
-      [win (chat)])
+      [win (chat-test-fresh)])
   (check "a turn runs the model's tool call in the world, and sends back \
           what it printed and its values, as the Debug REPL answers"
          (and (chat-test-turn! win "add one and two")
@@ -153,7 +158,7 @@
 (let ([win (begin
              (chat-test-model! (list (chat-test-call "c3" "(sleep-ms 200)")
                                      chat-test-done))
-             (chat))])
+             (chat-test-fresh))])
   (check "while a turn runs, the status line says what it does: asking the \
           model, then running the form it sent"
          (let ([c (window-ref win 'state)])
@@ -171,7 +176,7 @@
   (fluid-let ([chat-limit-ms 300])
     (chat-test-model! (list (chat-test-call "c2" "(let loop () (loop))")
                             chat-test-done))
-    (set! win (chat))
+    (set! win (chat-test-fresh))
     (check "a call that never ends is stopped at the limit, and the model is \
             told so"
            (and (chat-test-turn! win "loop")
@@ -184,7 +189,7 @@
                   (eq? (car answer) 'killed)))))
   (close-window! win))
 
-(let ([win (begin (chat-test-model! '()) (chat))])
+(let ([win (begin (chat-test-model! '()) (chat-test-fresh))])
   (set! llm-chat! (lambda (messages tools on-piece then) (box #f)))
   (check "Escape stops a turn whose answer hasn't come"
          (let ([c (window-ref win 'state)])
@@ -197,4 +202,32 @@
                   (steps 2)
                   (not (chat-busy? c))
                   (string-contains-ci? (chat-status-text c) "stopped")))))
+  (close-window! win))
+
+(chat-test-model! (list chat-test-done chat-test-done))
+(let ([win (chat-test-fresh)])
+  (check "after a turn, the conversation is kept in its file, without the \
+          system's prompt"
+         (and (chat-test-turn! win "remember this")
+              (let ([kept (call-with-input-file *chat-file* read)])
+                (and (= (length kept) 2)
+                     (equal? (json-ref (car kept) 'content) "remember this")
+                     (equal? (json-ref (cadr kept) 'content) "All done.")))))
+  (close-window! win))
+
+(let ([win (chat)])
+  (check "a chat opened again goes on from the kept conversation, and shows \
+          it"
+         (let ([c (window-ref win 'state)])
+           (and (= (length (chat-messages c)) 3)
+                (equal? (json-ref (car (chat-messages c)) 'role) "system")
+                (member "you> remember this"
+                        (map cdr (transcript-lines (chat-transcript c)))))))
+  (check "Ctrl+L starts a new conversation, in the file too"
+         (let ([c (window-ref win 'state)])
+           (focus-window! win)
+           (inject! '(key-down #\l (ctrl)))
+           (steps 2)
+           (and (= (length (chat-messages c)) 1)
+                (null? (call-with-input-file *chat-file* read)))))
   (close-window! win))

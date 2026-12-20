@@ -104,6 +104,8 @@ A programmer's guide, with examples to try at the REPL, in reading order:
 - [Environments](docs/ENVIRONMENTS.md): the tree of namespaces, sandboxes
 - [Threads](docs/THREADS.md): worklets, the crew, vats
 - [Chat](docs/CHAT.md): an agent that works in the world through a REPL
+- [Building in the world](docs/AGENT.md): windows, output, input and a
+  small app that keeps its data, quickly, for an agent or anyone
 - [Monitoring](docs/MONITORING.md): Monitor, the Pipeline, the profiler,
   the Debug REPL
 - [Internals](docs/INTERNALS.md): the boot chain, frames, the pacer

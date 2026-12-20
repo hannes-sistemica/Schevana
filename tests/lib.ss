@@ -118,6 +118,8 @@
 ;; Never touch the user's real theme file.
 (set! *theme-file-path* (string-append out-dir "/theme.ss"))
 (when (file-exists? *theme-file-path*) (delete-file *theme-file-path*))
+(set! *chat-file* (string-append out-dir "/chat.ss"))
+(when (file-exists? *chat-file*) (delete-file *chat-file*))
 
 ;; The crew's limit on core1 ((schevana services crew)) is 100 ms of the
 ;; machine's clock, to catch runaways. A busy machine can keep a worker

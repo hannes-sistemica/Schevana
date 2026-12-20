@@ -27,7 +27,8 @@
           (only (schevana kits repl) repl-cont repl-prompt repl-read-input!
                 repl-value->string repl-window-size)
           (only (schevana kits transcript) transcript-add! transcript-append!
-                transcript-draw-view transcript-drag! transcript-new
+                transcript-clear! transcript-draw-view transcript-drag!
+                transcript-new
                 transcript-press! transcript-release! transcript-scroll
                 transcript-scroll-set! transcript-selection)
           (only (schevana kits ui) make-ui ui-begin! ui-control-height ui-end!
@@ -39,6 +40,10 @@
   (library-layer apps)
 
   (define-state chat-limit-ms 10000)   ; how long one call of the tool may run
+  ;; where the conversation is kept between sessions, as a datum: what was
+  ;; said, without the system's prompt, which is made anew each time
+  (define-state *chat-file*
+    (format "~a/.schevana-chat.ss" (or (getenv "HOME") ".")))
   (define-state chat-most-steps 16)    ; how many answers a turn may take
   (define chat-most-bytes 8000)        ; most of a tool's answer the model sees
 
@@ -58,8 +63,13 @@
      "window's title, (close-window! w) closes it. (apropos-list \"text\") "
      "finds names, many of them: narrow what it gives before you print it. "
      "The guide is in the docs folder under *schevana-root* ("
-     *schevana-root* "/docs, README.md first). Keep each call small, say "
-     "what you are doing, and answer plainly once the task is done."))
+     *schevana-root* "/docs): to make a window or an app, read AGENT.md "
+     "there first, whose patterns run as written. Keep each call small, say "
+     "what you are doing, and answer plainly once the task is done. "
+     "What you only define at the REPL is gone when the world restarts; "
+     "what should last goes in files under ~/.schevana.d (an app in "
+     "~/.schevana.d/apps/NAME.ss, as docs/APPS.md shows), which load at "
+     "every start and travel with the user."))
 
   (define chat-tools
     (list
@@ -188,7 +198,8 @@
                 (chat-show! c 'info "")
                 (chat-state! c 'ready
                              (format "ready · the last turn took ~a steps"
-                                     (chat-steps c))))))))
+                                     (chat-steps c)))
+                (chat-save! c))))))
 
   ;; Runs the calls one after another, then asks again.
   (define (chat-call! c calls)
@@ -278,6 +289,62 @@
         (after chat-limit-ms
                (lambda () (when (eq? (chat-proc c) p) (kill! p)))))))
 
+  (define (chat-save! c)
+    (guard (e [#t (chat-show! c 'error
+                              (string-append "; the conversation wasn't kept: "
+                                             (condition->string e)))])
+      (call-with-output-file *chat-file*
+        (lambda (p) (write (cdr (chat-messages c)) p))
+        'replace)))
+
+  ;; The conversation kept from before, or '() where there is none (or it
+  ;; can't be read).
+  (define (chat-kept)
+    (guard (e [#t '()])
+      (if (file-exists? *chat-file*)
+          (let ([x (call-with-input-file *chat-file* read)])
+            (if (list? x) x '()))
+          '())))
+
+  ;; Shows a kept conversation as it went: what was asked, the forms the
+  ;; agent ran and what it answered.
+  (define (chat-show-kept! c messages)
+    (for-each
+     (lambda (m)
+       (let ([role (json-ref m 'role)] [content (json-ref m 'content)])
+         (cond
+           [(equal? role "user")
+            (chat-show! c 'banner (string-append "you> " content))]
+           [(equal? role "assistant")
+            (when (and (string? content) (not (string=? content "")))
+              (chat-show! c 'agent content))
+            (let ([calls (json-ref m 'tool_calls)])
+              (when (vector? calls)
+                (vector-for-each
+                 (lambda (call)
+                   (let ([code (json-ref
+                                (guard (e [#t '()])
+                                  (json-parse (or (json-ref call 'function
+                                                            'arguments)
+                                                  "{}")))
+                                'code)])
+                     (when (string? code)
+                       (chat-show! c 'request
+                                   (string-append repl-prompt code)))))
+                 calls)))])))
+     messages)
+    (unless (null? messages)
+      (chat-show! c 'info "; the conversation so far, kept from before")))
+
+  ;; Starts a new conversation: what was said is forgotten, here and in the
+  ;; file.
+  (define (chat-new! c)
+    (unless (chat-busy? c)
+      (chat-messages-set! c (list (car (chat-messages c))))
+      (transcript-clear! (chat-transcript c))
+      (chat-save! c)
+      (chat-show! c 'info "; a new conversation")))
+
   (define (chat-send! c)
     (let ([text (chat-input c)])
       (unless (or (chat-busy? c) (string=? (chat-trim text) ""))
@@ -306,25 +373,30 @@
       (kill! (chat-proc c))
       (chat-proc-set! c #f))
     (chat-show! c 'error "; stopped")
-    (chat-state! c 'ready "stopped"))
+    (chat-state! c 'ready "stopped")
+    (chat-save! c))
 
   (define (chat-input-height) (* 3 (ui-control-height)))
   (define (chat-status-height) (ui-control-height))
   (define (chat-bottom) (+ (chat-input-height) (chat-status-height)))
 
   (define (chat-open-window)
-    (let* ([c (make-chat (transcript-new) (make-ui) ""
-                         `(((role . "system")
-                            (content . ,(chat-system-prompt))))
+    (let* ([kept (chat-kept)]
+           [c (make-chat (transcript-new) (make-ui) ""
+                         (cons `((role . "system")
+                                 (content . ,(chat-system-prompt)))
+                               kept)
                          #f #f 0 #f #t (list 'ready "ready" 0) 0)]
            [ui-on (ui-handlers (chat-ui c))]
            [ui (lambda (name) (cadr (memq name ui-on)))]
            [top (lambda (win)
                   (let-values ([(w h) (window-content-size win)])
                     (- h (chat-bottom))))])
+      (chat-show-kept! c kept)
       (transcript-add! (chat-transcript c) 'info
                        (format "; ~a at ~a. It runs Scheme in \"/\"; Escape \
-                                stops it." (llm-model) (llm-endpoint)))
+                                stops it, Ctrl+L starts anew." (llm-model)
+                               (llm-endpoint)))
       (let ([win
              (apply open-window "Chat"
                'size (repl-window-size)
@@ -372,6 +444,8 @@
                'key (lambda (win key mods)
                       (cond
                         [(and (eq? key 'escape) (chat-busy? c)) (chat-stop! c)]
+                        [(and (equal? mods '(ctrl)) (eqv? key #\l))
+                         (chat-new! c)]
                         [(and (memq 'ctrl mods) (memq 'shift mods)
                               (eqv? key #\c))
                          (let ([s (transcript-selection (chat-transcript c))])
