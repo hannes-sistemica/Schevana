@@ -31,9 +31,9 @@ and answers the model `default` with its own `SCHEVANA_LLM_MODEL`
 ## A turn
 
 What you send goes to the model with everything said before. While its
-answer calls the tool, each call runs as a process, for 10 seconds at
+answer calls the tool, each call runs as a process, for 30 seconds at
 most (`chat-limit-ms`), and what it gives back is the Debug REPL's
-answer:
+answer, with a warning printed and the call going on, as at a REPL:
 
 ```
 (ok "what it printed" ("a value, as text" ...) ms)
@@ -41,9 +41,12 @@ answer:
 (killed "what it printed" ms)
 ```
 
-Then the model is asked again with that answer, up to 16 times a turn
-(`chat-most-steps`), until it answers in words alone. Its text and its
-reasoning show as they stream in.
+Then the model is asked again with that answer, until it answers in
+words alone, up to 40 times a turn (`chat-most-steps`): at the last
+step, it is told so and asked to say what it did and what is left, with
+no tool to call. Its text and its reasoning show as they stream in. An
+answer that fails, as when the endpoint drops the line, is asked for
+once more.
 
 ## What's kept
 
@@ -55,6 +58,12 @@ under `~/.schevana.d`, which load at every start
 ([APPS.md](APPS.md)). In a browser, the home is the user's on the server
 that serves the page, so all of it follows them to any browser
 ([web/README.md](../web/README.md)).
+
+It changes Schevana's own code, this chat's too, through
+`(schevana services self)`: a change goes to the user's copy of the
+library in `~/.schevana.d/lib`, which shadows the tree's, and can be
+undone a change at a time ([AGENT.md](AGENT.md)). An open chat takes its
+new code at once.
 
 The agent has the world's whole power, as a REPL does: it can redefine
 the core, and outside a browser it can read and write your files. Watch

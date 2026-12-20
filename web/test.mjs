@@ -170,6 +170,18 @@ const say = (tag, x) =>
       }
       return 'not on the server after 5 s';
     });
+  await check("a change to Schevana's own code goes to the user's copy of the " +
+              'library, in their home on the server', async () => {
+    const done = await repl(page, said, 'web-test-change', say('web-test-change', `(self-change! '(schevana apps clock) "(open-window \\"Clock\\"" "(open-window \\"Clock, changed\\"")`), 120000);
+    if (!done) return 'self-change! never answered';
+    const changed = await repl(page, said, 'web-test-self', say('web-test-self', '(window-title (clock))'));
+    if (changed !== 'web-test-self "Clock, changed"') return changed || 'no answer';
+    for (let i = 0; i < 20; i++) {
+      if (existsSync(join(data, 'homes', 'tester', '.schevana.d', 'lib', 'schevana', 'apps', 'clock.sls'))) return true;
+      await page.waitForTimeout(250);
+    }
+    return 'no copy on the server after 5 s';
+  });
   const second = await (await browser.newContext()).newPage();
   await check('logging in while that session reports is refused until asked again, ' +
               'and then disconnects it', async () => {
@@ -193,6 +205,18 @@ const say = (tag, x) =>
     for (let i = 0; i < 40; i++) {
       const line = lines.find((l) => l.startsWith('web-test-home'));
       if (line) return line === 'web-test-home "kept"' || line;
+      await second.waitForTimeout(250);
+    }
+    return 'no answer';
+  });
+  await check("and runs the user's copy of the code, not the tree's", async () => {
+    const lines = [];
+    second.on('console', (m) => lines.push(m.text()));
+    await second.keyboard.type(say('web-test-copy', `(begin (for-each close-window! (filter (lambda (w) (eq? (window-app w) 'clock)) *windows*)) (window-title (clock)))`), { delay: 2 });
+    await second.keyboard.press('Enter');
+    for (let i = 0; i < 80; i++) {
+      const line = lines.find((l) => l.startsWith('web-test-copy'));
+      if (line) return line === 'web-test-copy "Clock, changed"' || line;
       await second.waitForTimeout(250);
     }
     return 'no answer';

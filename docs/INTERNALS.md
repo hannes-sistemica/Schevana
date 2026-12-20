@@ -174,7 +174,11 @@ survive a reload is a `define-state` in a library and a `defvar` in a
 file, and record types are nongenerative.
 
 The core's own code changes with its library's file: edit the file and
-call `(reload!)`. A `define` in "/" of a name that the core gives makes a
+call `(reload!)`. A copy of a library in `~/.schevana.d/lib`, at the
+path its name gives, takes the tree's place: the library search finds it
+first, a reload evaluates it in place of the tree's file, and so does the
+boot, once the user's folders load; `(schevana services self)` writes
+such copies ([AGENT.md](AGENT.md)). A `define` in "/" of a name that the core gives makes a
 name of the world's own, which the core never calls; what the core calls
 through a hook is set from "/" (`set-hook!`).
 

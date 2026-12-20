@@ -17,12 +17,12 @@
 (library (schevana apps chat)
   (export chat)
   (import (chezscheme)
-          (only (schevana base) condition->string define-state library-layer
-                string-split)
+          (only (schevana base) at-load condition->string define-state
+                library-layer string-split)
           (only (schevana core) *schevana-root* after alpha clipboard-set!
                 define-app draw-line draw-text fill-box fill-circle find-window
                 focus-window! invalidate! kill! now-ms open-window spawn
-                stroke-box window-content-size)
+                stroke-box window-content-size window-on! window-ref)
           (only (schevana kits json) json-parse json-ref)
           (only (schevana kits repl) repl-cont repl-prompt repl-read-input!
                 repl-value->string repl-window-size)
@@ -39,12 +39,12 @@
 
   (library-layer apps)
 
-  (define-state chat-limit-ms 10000)   ; how long one call of the tool may run
+  (define-state chat-limit-ms 30000)   ; how long one call of the tool may run
   ;; where the conversation is kept between sessions, as a datum: what was
   ;; said, without the system's prompt, which is made anew each time
   (define-state *chat-file*
     (format "~a/.schevana-chat.ss" (or (getenv "HOME") ".")))
-  (define-state chat-most-steps 16)    ; how many answers a turn may take
+  (define-state chat-most-steps 40)    ; how many answers a turn may take
   (define chat-most-bytes 8000)        ; most of a tool's answer the model sees
 
   (define (chat-system-prompt)
@@ -69,7 +69,20 @@
      "What you only define at the REPL is gone when the world restarts; "
      "what should last goes in files under ~/.schevana.d (an app in "
      "~/.schevana.d/apps/NAME.ss, as docs/APPS.md shows), which load at "
-     "every start and travel with the user."))
+     "every start and travel with the user. "
+     "To change Schevana's own code, this chat's included ((schevana apps "
+     "chat)), use the self- procedures, which print what they find: "
+     "(self-source 'name) shows where a name is defined, with numbered "
+     "lines; (self-lines '(schevana apps chat) 120 160) shows lines; "
+     "(self-grep '(schevana apps chat) \"status\") the lines holding a "
+     "text, internal names included, which apropos doesn't see; "
+     "(self-change! '(schevana apps chat) \"old text\" \"new text\") "
+     "replaces text that occurs once (exactly as the file has it, without "
+     "the line numbers), keeps it in the user's own copy of the library, "
+     "and reloads, undoing the change if the reload fails; (self-diff "
+     "library) and (self-undo! library) show and undo it. A change to this "
+     "chat shows in its window at once. Check a change by calling what you "
+     "changed."))
 
   (define chat-tools
     (list
@@ -154,15 +167,16 @@
         (string-append (substring text 0 chat-most-bytes) "...")
         text))
 
-  ;; Asks the model for the next message after the chat's messages.
-  (define (chat-ask! c)
+  ;; Asks the model for the next message after the chat's messages; an
+  ;; answer that fails is asked for once more.
+  (define (chat-ask! c tools . again?)
     (let ([piece-kind #f])
-      (chat-steps-set! c (+ (chat-steps c) 1))
+      (when (null? again?) (chat-steps-set! c (+ (chat-steps c) 1)))
       (chat-streamed-set! c 0)
       (chat-state! c 'asking "")
       (chat-request-set!
        c
-       (llm-chat! (chat-messages c) chat-tools
+       (llm-chat! (chat-messages c) tools
                   (lambda (kind text)
                     (unless (eq? kind piece-kind)
                       (when piece-kind
@@ -183,7 +197,14 @@
                     (chat-request-set! c #f)
                     (when piece-kind
                       (transcript-append! (chat-transcript c) 'info "\n"))
-                    (chat-answered! c message))))))
+                    (if (and (eq? (car message) 'error) (null? again?)
+                             (chat-open? c))
+                        (begin
+                          (chat-show! c 'error
+                                      (string-append "; " (cdr message)
+                                                     " (asking again)"))
+                          (chat-ask! c tools #t))
+                        (chat-answered! c message)))))))
 
   (define (chat-answered! c message)
     (if (eq? (car message) 'error)
@@ -205,12 +226,25 @@
   (define (chat-call! c calls)
     (cond
       [(null? calls)
-       (if (< (chat-steps c) chat-most-steps)
-           (chat-ask! c)
-           (begin
-             (chat-show! c 'error
-                         (format "; stopped after ~a answers" chat-most-steps))
-             (chat-state! c 'ready "stopped at the most steps")))]
+       (cond
+         [(< (chat-steps c) chat-most-steps) (chat-ask! c chat-tools)]
+         [(= (chat-steps c) chat-most-steps)
+          (chat-show! c 'error
+                      (format "; the turn has taken its ~a steps"
+                              chat-most-steps))
+          (chat-messages-set!
+           c (append (chat-messages c)
+                     `(((role . "user")
+                        (content
+                         . ,(string-append
+                             "That was the last step this turn may take. "
+                             "Without calling the tool, say what you did "
+                             "and what is left to do."))))))
+          (chat-ask! c '())]
+         [else
+          (chat-show! c 'error
+                      (format "; stopped after ~a answers" chat-most-steps))
+          (chat-state! c 'ready "stopped at the most steps")])]
       [else
        (let* ([call (car calls)]
               [args (guard (e [#t '()])
@@ -251,7 +285,7 @@
                      (for-each
                       (lambda (form)
                         (call-with-values
-                          (lambda () (env-eval (env-root) form))
+                          (lambda () (chat-eval form out))
                           (lambda results
                             (for-each (lambda (v)
                                         (unless (eq? v (void))
@@ -288,6 +322,16 @@
         (chat-proc-set! c p)
         (after chat-limit-ms
                (lambda () (when (eq? (chat-proc c) p) (kill! p)))))))
+
+  ;; Evaluates form in "/"; a warning is printed, as a REPL prints it, and
+  ;; the evaluation goes on.
+  (define (chat-eval form out)
+    (with-exception-handler
+     (lambda (c)
+       (if (warning? c)
+           (fprintf out "; ~a~%" (condition->string c))
+           (raise-continuable c)))
+     (lambda () (env-eval (env-root) form))))
 
   (define (chat-save! c)
     (guard (e [#t (chat-show! c 'error
@@ -353,7 +397,7 @@
         (chat-messages-set! c (append (chat-messages c)
                                       `(((role . "user") (content . ,text)))))
         (chat-steps-set! c 0)
-        (chat-ask! c))))
+        (chat-ask! c chat-tools))))
 
   (define (chat-trim s)
     (let loop ([a 0] [b (string-length s)])
@@ -386,81 +430,84 @@
                          (cons `((role . "system")
                                  (content . ,(chat-system-prompt)))
                                kept)
-                         #f #f 0 #f #t (list 'ready "ready" 0) 0)]
-           [ui-on (ui-handlers (chat-ui c))]
-           [ui (lambda (name) (cadr (memq name ui-on)))]
-           [top (lambda (win)
-                  (let-values ([(w h) (window-content-size win)])
-                    (- h (chat-bottom))))])
+                         #f #f 0 #f #t (list 'ready "ready" 0) 0)])
       (chat-show-kept! c kept)
       (transcript-add! (chat-transcript c) 'info
                        (format "; ~a at ~a. It runs Scheme in \"/\"; Escape \
                                 stops it, Ctrl+L starts anew." (llm-model)
                                (llm-endpoint)))
-      (let ([win
-             (apply open-window "Chat"
-               'size (repl-window-size)
-               'min-size '(320 . 200)
-               'bg 'bg-0
-               'draw (lambda (win w h)
-                       (let ([th (- h (chat-bottom))])
-                         (fill-box 0 0 w h 'bg-0)
-                         (transcript-draw-view (chat-transcript c) w th)
-                         (draw-text 10 (+ th 4) (chat-status-text c)
-                                    (if (eq? (car (chat-status c)) 'ready)
-                                        'text-faint
-                                        'accent))
-                         (ui-begin! (chat-ui c))
-                         (ui-text-area (chat-ui c) 'message 8
-                                       (+ th (chat-status-height) 4) (- w 16)
-                                       (- (chat-input-height) 12)
-                                       (chat-input c)
-                                       (lambda (s) (chat-input-set! c s))
-                                       'single #t
-                                       'placeholder
-                                       (if (chat-busy? c)
-                                           "Working… Escape stops it"
-                                           "Ask the agent")
-                                       'on-enter (lambda () (chat-send! c)))
-                         (ui-end! (chat-ui c) w h)))
-               'wheel (lambda (win dx dy)
-                        (let ([t (chat-transcript c)])
-                          (transcript-scroll-set!
-                           t (max 0 (+ (transcript-scroll t) (* 3 dy)))))
-                        (invalidate! win))
-               'mouse-down (lambda (win x y button clicks)
-                             (if (< y (top win))
-                                 (when (transcript-press! (chat-transcript c)
-                                                          x y button clicks #f)
-                                   (invalidate! win))
-                                 ((ui 'mouse-down) win x y button clicks)))
-               'mouse-move (lambda (win x y)
-                             (when (transcript-drag! (chat-transcript c) x y)
-                               (invalidate! win))
-                             ((ui 'mouse-move) win x y))
-               'mouse-up (lambda (win x y button)
-                           (transcript-release! (chat-transcript c) x y button)
-                           ((ui 'mouse-up) win x y button))
-               'key (lambda (win key mods)
-                      (cond
-                        [(and (eq? key 'escape) (chat-busy? c)) (chat-stop! c)]
-                        [(and (equal? mods '(ctrl)) (eqv? key #\l))
-                         (chat-new! c)]
-                        [(and (memq 'ctrl mods) (memq 'shift mods)
-                              (eqv? key #\c))
-                         (let ([s (transcript-selection (chat-transcript c))])
-                           (unless (string=? s "") (clipboard-set! s)))]
-                        [else ((ui 'key) win key mods)]))
-               'text (ui 'text)
-               'frame (ui 'frame)
-               'close (lambda (win)
-                        (chat-open?-set! c #f)
-                        (when (chat-busy? c) (chat-stop! c)))
-               'state c
-               '())])
+      (let ([win (apply open-window "Chat"
+                   'size (repl-window-size)
+                   'min-size '(320 . 200)
+                   'bg 'bg-0
+                   'state c
+                   (chat-handlers c))])
         (chat-window-set! c win)
         (ui-focus! (chat-ui c) 'message)
         win)))
+
+  ;; The window's handlers, as open-window takes them.
+  (define (chat-handlers c)
+    (let* ([ui-on (ui-handlers (chat-ui c))]
+           [ui (lambda (name) (cadr (memq name ui-on)))]
+           [top (lambda (win)
+                  (let-values ([(w h) (window-content-size win)])
+                    (- h (chat-bottom))))])
+      (list
+       'draw (lambda (win w h)
+               (let ([th (- h (chat-bottom))])
+                 (fill-box 0 0 w h 'bg-0)
+                 (transcript-draw-view (chat-transcript c) w th)
+                 (draw-text 10 (+ th 4) (chat-status-text c)
+                            (if (eq? (car (chat-status c)) 'ready)
+                                'text-faint
+                                'accent))
+                 (ui-begin! (chat-ui c))
+                 (ui-text-area (chat-ui c) 'message 8
+                               (+ th (chat-status-height) 4) (- w 16)
+                               (- (chat-input-height) 12)
+                               (chat-input c)
+                               (lambda (s) (chat-input-set! c s))
+                               'single #t
+                               'placeholder
+                               (if (chat-busy? c)
+                                   "Working… Escape stops it"
+                                   "Ask the agent")
+                               'on-enter (lambda () (chat-send! c)))
+                 (ui-end! (chat-ui c) w h)))
+       'wheel (lambda (win dx dy)
+                (let ([t (chat-transcript c)])
+                  (transcript-scroll-set!
+                   t (max 0 (+ (transcript-scroll t) (* 3 dy)))))
+                (invalidate! win))
+       'mouse-down (lambda (win x y button clicks)
+                     (if (< y (top win))
+                         (when (transcript-press! (chat-transcript c)
+                                                  x y button clicks #f)
+                           (invalidate! win))
+                         ((ui 'mouse-down) win x y button clicks)))
+       'mouse-move (lambda (win x y)
+                     (when (transcript-drag! (chat-transcript c) x y)
+                       (invalidate! win))
+                     ((ui 'mouse-move) win x y))
+       'mouse-up (lambda (win x y button)
+                   (transcript-release! (chat-transcript c) x y button)
+                   ((ui 'mouse-up) win x y button))
+       'key (lambda (win key mods)
+              (cond
+                [(and (eq? key 'escape) (chat-busy? c)) (chat-stop! c)]
+                [(and (equal? mods '(ctrl)) (eqv? key #\l))
+                 (chat-new! c)]
+                [(and (memq 'ctrl mods) (memq 'shift mods)
+                      (eqv? key #\c))
+                 (let ([s (transcript-selection (chat-transcript c))])
+                   (unless (string=? s "") (clipboard-set! s)))]
+                [else ((ui 'key) win key mods)]))
+       'text (ui 'text)
+       'frame (ui 'frame)
+       'close (lambda (win)
+                (chat-open?-set! c #f)
+                (when (chat-busy? c) (chat-stop! c))))))
 
   ;; The app's icon: a speech bubble with a lambda in it.
   (define (chat-draw-icon x y s flags)
@@ -478,4 +525,14 @@
     (let ([existing (find-window 'chat)])
       (if existing
           (begin (focus-window! existing) existing)
-          (chat-open-window)))))
+          (chat-open-window))))
+
+  ;; A reload of this library gives an open chat its handlers anew, so that
+  ;; a change to the chat shows in its window at once.
+  (at-load
+   (let ([win (find-window 'chat)])
+     (when win
+       (let loop ([hs (chat-handlers (window-ref win 'state))])
+         (unless (null? hs)
+           (window-on! win (car hs) (cadr hs))
+           (loop (cddr hs))))))))

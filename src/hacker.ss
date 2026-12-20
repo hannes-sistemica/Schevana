@@ -119,16 +119,31 @@
                (chez:library name (ex external ...) (im (chezscheme))
                  (define-syntax external (quote forward)) ...))))])))
 
+;; Returns the file the library search finds for a library's name now,
+;; or #f.
+(define (hacker-source name)
+  (let ([path (apply string-append
+                     (map (lambda (part)
+                            (string-append "/" (symbol->string part)))
+                          name))])
+    (let loop ([dirs (library-directories)])
+      (and (pair? dirs)
+           (or (exists (lambda (ext)
+                         (let ([f (string-append (caar dirs) path (car ext))])
+                           (and (file-regular? f) f)))
+                       (library-extensions))
+               (loop (cdr dirs)))))))
+
 ;; Splices again each spliced library whose file has changed since it was
-;; spliced (and each library in forced, as if its file had changed), and
-;; each library that imports one of them, in the order they were first
-;; spliced. Their names are redefined here, which every caller reaches at
-;; its next call, and the code that sets a hook sets it again; code that
-;; used a macro keeps what the macro expanded to. held names libraries
-;; that stay as they are, with everything they import, as in the library
-;; edition (reload-libraries!). Returns the names of the libraries spliced
-;; again, and keeps them in *reload-last* as the library edition's reload
-;; does.
+;; spliced, or that the search now finds in another file (and each library
+;; in forced, as if its file had changed), and each library that imports
+;; one of them, in the order they were first spliced. Their names are
+;; redefined here, which every caller reaches at its next call, and the
+;; code that sets a hook sets it again; code that used a macro keeps what
+;; the macro expanded to. held names libraries that stay as they are, with
+;; everything they import, as in the library edition (reload-libraries!).
+;; Returns the names of the libraries spliced again, and keeps them in
+;; *reload-last* as the library edition's reload does.
 (define (hacker-reload-libraries! held . forced)
   (let* ([imports (lambda (name)
                     (let ([e (assoc name hacker-spliced)])
@@ -141,12 +156,15 @@
          [candidates (remp (lambda (e) (member (car e) held)) hacker-spliced)]
          [changed (map car
                        (filter (lambda (e)
-                                 (or (member (car e) forced)
-                                     (and (file-exists? (cadr e))
-                                          (not (string=? (caddr e)
-                                                         (call-with-input-file
-                                                           (cadr e)
-                                                           get-string-all))))))
+                                 (let ([file (hacker-source (car e))])
+                                   (or (member (car e) forced)
+                                       (and file
+                                            (or (not (string=? file (cadr e)))
+                                                (not (string=?
+                                                      (caddr e)
+                                                      (call-with-input-file
+                                                        file
+                                                        get-string-all))))))))
                                candidates))]
          [set (let grow ([set changed])
                 (let ([more (filter (lambda (e)
@@ -158,7 +176,9 @@
          [order (map car (filter (lambda (e) (member (car e) set))
                                  candidates))])
     (parameterize ([interaction-environment hacker-environment])
-      (for-each (lambda (name) (load (cadr (assoc name hacker-spliced))))
+      (for-each (lambda (name)
+                  (load (or (hacker-source name)
+                            (cadr (assoc name hacker-spliced)))))
                 order))
     (when (top-level-bound? '*reload-last* hacker-environment)
       (set-top-level-value! '*reload-last* order hacker-environment))

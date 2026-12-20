@@ -79,15 +79,27 @@
               (string-contains-ci? (cdr m) "no such model")
               (equal? m2 '(error . "too long")))))
 
+(check "the comments an endpoint sends to keep a slow answer alive are no \
+        part of it"
+       (let-values ([(m _) (chat-test-stream
+                            (list ": keep-alive" ""
+                                  (chat-test-event '((content . "hi")))
+                                  ": keep-alive")
+                            200)])
+         (equal? (json-ref m 'content) "hi")))
+
 ;; A model that answers from a list, as an endpoint would, a step later:
 ;; each answer is a message, or (lambda (messages) message). Returns the
-;; messages it was sent, in a box, each turn's newest first.
+;; messages it was sent, in a box, each turn's newest first; the tools it
+;; was last offered are in chat-test-tools.
+(define chat-test-tools #f)
 (define (chat-test-model! answers)
   (let ([sent (box '())])
     (set! llm-chat!
       (lambda (messages tools on-piece then)
         (let ([request (box #f)])
           (set-box! sent (cons messages (unbox sent)))
+          (set! chat-test-tools tools)
           (post-core1!
            (lambda ()
              (unless (unbox request)
@@ -230,4 +242,65 @@
            (steps 2)
            (and (= (length (chat-messages c)) 1)
                 (null? (call-with-input-file *chat-file* read)))))
+  (close-window! win))
+
+(let ([sent (chat-test-model! (list '(error . "the line dropped")
+                                    chat-test-done))]
+      [win (chat-test-fresh)])
+  (check "an answer that fails is asked for once more, in the same step"
+         (and (chat-test-turn! win "hello")
+              (let ([c (window-ref win 'state)])
+                (and (= (length (unbox sent)) 2)
+                     (= (chat-steps c) 1)
+                     (equal? (json-ref (car (last-pair (chat-messages c)))
+                                       'content)
+                             "All done.")))))
+  (close-window! win))
+
+(let ([sent (chat-test-model! (list '(error . "down") '(error . "still down")
+                                    chat-test-done))]
+      [win (chat-test-fresh)])
+  (check "one that fails again ends the turn, with the error shown"
+         (and (chat-test-turn! win "hello")
+              (let ([c (window-ref win 'state)])
+                (and (= (length (unbox sent)) 2)
+                     (member "; still down"
+                             (map cdr (transcript-lines
+                                       (chat-transcript c))))))))
+  (close-window! win))
+
+(let ([sent #f] [win #f])
+  (fluid-let ([chat-most-steps 2])
+    (set! sent (chat-test-model!
+                (list (chat-test-call "s1" "1") (chat-test-call "s2" "2")
+                      chat-test-done)))
+    (set! win (chat-test-fresh))
+    (check "at the turn's last step, the model is told so and asked for \
+            words, with no tool to call"
+           (and (chat-test-turn! win "count")
+                (let ([last-sent (car (unbox sent))])
+                  (and (= (length (unbox sent)) 3)
+                       (null? chat-test-tools)
+                       (string-contains-ci?
+                        (json-ref (car (last-pair last-sent)) 'content)
+                        "last step")
+                       (equal? (json-ref (car (last-pair
+                                                (chat-messages
+                                                 (window-ref win 'state))))
+                                         'content)
+                               "All done."))))))
+  (close-window! win))
+
+(let ([sent (chat-test-model!
+             (list (chat-test-call "w1"
+                                   "(define (chat-test-f) (car 1 2))\n'fine")
+                   chat-test-done))]
+      [win (chat-test-fresh)])
+  (check "a warning is printed, as a REPL prints it, and the call goes on"
+         (and (chat-test-turn! win "define it")
+              (let ([answer (json-ref (car (last-pair (car (unbox sent))))
+                                      'content)])
+                (and (string-prefix? "(ok " answer)
+                     (string-contains-ci? answer "incorrect argument count")
+                     (string-contains-ci? answer "fine")))))
   (close-window! win))

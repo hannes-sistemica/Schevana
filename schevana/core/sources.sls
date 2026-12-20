@@ -309,6 +309,9 @@
   (define (load-user-folders!)
     (set! *user-folders?* #t)
     (add-library-directory! user-library-directory)
+    ;; A library loaded from the tree before lib joined the search, of which
+    ;; lib holds a copy, is evaluated again from the copy.
+    (when (file-directory? user-library-directory) (reload-changed!))
     (for-each (lambda (f)
                 (if (and *world-later?* (world-app-file? f))
                     (set! *world-later* (append *world-later* (list f)))
@@ -426,32 +429,39 @@
                    (eq? (cadr name) 'core0)))
             (library-list)))
 
-  ;; Re-reads every source file: the libraries whose files changed and
-  ;; those that import them (reload-libraries!), which imports them again
+  ;; Re-reads every source file: the libraries whose files changed, and
+  ;; those named in forced, and those that import them
+  ;; (reload-libraries!), which imports them again
   ;; where they were imported ("/" imports the core's facade); then the
   ;; world's files into "/". Code changes take effect; state declared with
   ;; defvar or define-state (windows, theme, processes...) survives.
   ;; Run as a process, a reload holds the world still from its start, while
   ;; it evaluates the libraries again too, until the world's files are
   ;; loaded (load-sources! names each file in *reloading* as it goes).
-  (define (reload!)
+  (define (reload! . forced)
     (let ([p (current-proc)])
       (when p (set! *reloading* (cons p "the libraries")))
       (guard (c [p (reload-ended! (format "Reload failed in ~a: ~a"
                                           (cdr *reloading*)
                                           (condition->string c)))
                    (raise c)])
-        (source-libraries-keep!
-         (if (schevana-hacker?)
-             ((eval 'hacker-reload-libraries! *world-env*)
-              (source-held-libraries))
-             (reload-libraries! (source-held-libraries))))
+        (apply reload-changed! forced)
         (load-world!))
       (when p (set! *reloading* #f)))
     (request-redraw!)
     (collector-settle!)
     (set! *world-unsettled?* #f)
     (notify "Sources reloaded" 'green))
+
+  ;; Evaluates again each library whose file changed, or that the search
+  ;; now finds in another file, or that forced names, and each that imports
+  ;; one of them.
+  (define (reload-changed! . forced)
+    (source-libraries-keep!
+     (apply (if (schevana-hacker?)
+                (eval 'hacker-reload-libraries! *world-env*)
+                reload-libraries!)
+            (source-held-libraries) forced)))
 
   ;; The world's sources in load order, read again from what loads
   ;; (auto-loads): a library by its name, a file by its path.

@@ -201,3 +201,32 @@ loads it at once. Give every name the app's prefix (`contacts-...`): what
 an app defines belongs to the world ([APPS.md](APPS.md)). In a browser,
 the home is the user's own on the server, so their apps and data follow
 them ([CHAT.md](CHAT.md)).
+
+## Changing Schevana itself
+
+Schevana's own code, this chat's included, is a library like any other,
+and `(schevana services self)` changes it. A change goes to the user's
+own copy of the library, in `~/.schevana.d/lib`, which the library
+search finds before the tree, so the tree stays as it is; the world then
+reloads, and the change runs at once. In a browser, that copy is in the
+user's home on the server, and follows them to any browser.
+
+```scheme no-run
+(self-source 'chat-status-text)          ; where it is defined, numbered
+(self-lines '(schevana apps chat) 140 160)
+(self-grep '(schevana apps chat) "status")   ; the lines that say it
+(self-change! '(schevana apps chat)
+              "[else (format \"~a · ~a\" detail (llm-model))]"
+              "[else (format \"~a · ~a · ok\" detail (llm-model))]")
+(self-diff '(schevana apps chat))        ; the copy against the tree's
+(self-undo! '(schevana apps chat))       ; back, a change at a time
+(self-changes)                           ; the libraries the home changes
+```
+
+The procedures print what they find. `self-change!` replaces text that
+occurs once in the library, exactly as the file has it: the numbers
+before `│` are not part of it. A change that doesn't read is refused,
+and one whose reload fails is undone at once, with the reason. Call what
+you changed to check it. An open chat takes its new code as soon as its
+library reloads. Core0's libraries, which run on a thread of their own,
+can't change while the world runs.

@@ -116,7 +116,7 @@ scheme --program out/lib/fireflies.so
 | File | What it holds |
 | --- | --- |
 | `~/.schevana.ss` | your code, loaded at boot, like `.emacs` |
-| `~/.schevana.d/` | your apps, styles, palettes, wallpapers, kits, services and desktop code, in folders of those names, loaded at boot and at each `(reload!)` ([APPS.md](APPS.md)) |
+| `~/.schevana.d/` | your apps, styles, palettes, wallpapers, kits, services and desktop code, in folders of those names, loaded at boot and at each `(reload!)` ([APPS.md](APPS.md)); and in `lib`, libraries for `import`, where a copy of one of the tree's takes its place ([INTERNALS.md](INTERNALS.md)) |
 | `~/.schevana.d/lib/` | your R6RS libraries ([REPL.md](REPL.md)) |
 | `~/.schevana-theme.ss` | the look you chose in Settings; plain data, never evaluated |
 

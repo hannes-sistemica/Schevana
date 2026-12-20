@@ -91,7 +91,9 @@
                          (add! 1 (json-ref f 'name))
                          (add! 2 (json-ref f 'arguments))))
                      calls)))]))))]
-      [(string=? line "") (void)]
+      ;; an empty line ends an event, and one that starts with a colon is
+      ;; a comment, which an endpoint sends to keep a slow answer alive
+      [(or (string=? line "") (string-prefix? ":" line)) (void)]
       [else (llm-stream-raw-set! s (cons line (llm-stream-raw s)))]))
 
   ;; The answer as a message, once the stream has ended with status.
