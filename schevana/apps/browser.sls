@@ -1,4 +1,4 @@
-;;; (demo browser) — web pages in a Schevana window, rendered by Ladybird:
+;;; (schevana apps browser) — web pages in a window, rendered by Ladybird:
 ;;; the window runs ladybird/bridge.cpp's program (schevana-bridge), one of
 ;;; Ladybird's web views without a window of its own, and shows its frames.
 ;;; What happens in the window (the pointer, the wheel, keys, typing) goes
@@ -24,17 +24,23 @@
 ;;;   (browser-type! "hello") (browser-key! 'return)
 ;;;   (browser-scroll! 300) (browser-back!) (browser-url) (browser-title)
 
-(library (demo browser)
+(library (schevana apps browser)
   (export browser browser-back! browser-click! browser-forward! browser-go!
           browser-js browser-key! browser-reload! browser-scroll!
           browser-text browser-title browser-type! browser-url)
-  (import (chezscheme) (schevana core)
-          (only (schevana base) string-split)
+  (import (chezscheme)
+          (only (schevana core) after alpha define-app define-worklet
+                draw-line draw-polyline fill-box fill-circle find-window
+                open-window post-core1! proc-wait screen-scale stroke-circle
+                window-content-size window-ref window-set!)
+          (only (schevana base) library-layer platform-web? string-split)
           (only (schevana kits pixmap) make-pixmap pixmap-draw pixmap-rows!)
           (only (schevana kits text) text-draw-centered)
           (only (schevana kits ui) make-ui ui-begin! ui-button
                 ui-control-height ui-end! ui-focused ui-handlers ui-icon-grid
                 ui-icon-ink ui-text-field))
+
+  (library-layer apps)
 
   (define browser-home "https://ladybird.org")
 
@@ -184,8 +190,11 @@
                         (lambda () (browser-message! win kind data))))
                    (loop)))))))))
 
+  ;; A page in a browser can't start the bridge, a program of the machine's:
+  ;; there the window says so.
   (define (browser-start! win)
     (guard (e [#t (window-set! win 'gone #t)])
+      (when (platform-web?) (raise 'web))
       (let-values ([(to from errors pid)
                     (open-process-ports (format "exec ~a 2>/dev/null"
                                                 (browser-bridge))
@@ -214,11 +223,17 @@
         [(window-ref win 'gone)
          (let ([mid (+ top (quotient (- h top) 2))])
            (text-draw-centered 0 (- mid 24) w 24
-                               "No Ladybird here: its bridge didn't start."
+                               (if (platform-web?)
+                                   "The Browser needs Schevana on your own \
+                                    machine."
+                                   "No Ladybird here: its bridge didn't start.")
                                'text-dim 'ui)
            (text-draw-centered 0 mid w 24
-                               "Set SCHEVANA_LADYBIRD_BRIDGE, or build it \
-                                with ladybird/build.sh."
+                               (if (platform-web?)
+                                   "A page in a browser can't run Ladybird \
+                                    beside it."
+                                   "Set SCHEVANA_LADYBIRD_BRIDGE, or build it \
+                                    with ladybird/build.sh.")
                                'text-faint 'ui))]
         [pm (pixmap-draw pm 0 top w (- h top))]
         [else (text-draw-centered 0 top w (- h top) "Loading…" 'text-faint

@@ -1,5 +1,5 @@
 // schevana-bridge: one of Ladybird's web views without a window of its own,
-// for Schevana's Browser app (demo/browser.sls), which runs this program
+// for Schevana's Browser app (schevana/apps/browser.sls), which runs it
 // and shows its frames in a Schevana window.
 //
 // Schevana writes commands to stdin, one a line:

@@ -204,7 +204,7 @@ them ([CHAT.md](CHAT.md)).
 
 ## Web pages
 
-With the demos' folder (`./desktop demo`) and Ladybird's bridge built
+With Ladybird's bridge built
 ([ladybird/README.md](../ladybird/README.md)), the Browser app shows web
 pages that Ladybird renders, and a program drives and reads them as a
 person would. Each of these acts on the Browser window, opening it if

@@ -2,8 +2,6 @@
 ;;; bridge (tests/bridge.ss) that speaks its protocol and keeps what it is
 ;;; sent.
 
-(test-demos! 'browser)
-
 (define browser-test-log (string-append out-dir "/bridge.log"))
 
 (define (browser-test-sent)

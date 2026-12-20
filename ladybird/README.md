@@ -1,17 +1,17 @@
 # Web pages in Schevana, rendered by Ladybird
 
-`(browser)`, a demo (`demo/browser.sls`), shows web pages in a Schevana
-window. [Ladybird](https://ladybird.org) renders them: the window runs
-`schevana-bridge` (`bridge.cpp` here), one of Ladybird's web views
-without a window of its own, and shows the frames it sends. The pointer,
-the wheel, keys and typing in the window go to the page, and a program
-(a REPL, the chat's agent) drives the page and reads it:
-`browser-go!`, `browser-text`, `browser-js`, `browser-click!` and the
-rest ([docs/AGENT.md](../docs/AGENT.md)).
+`(browser)`, an app of the desktop's (`schevana/apps/browser.sls`),
+shows web pages in a Schevana window. [Ladybird](https://ladybird.org)
+renders them: the window runs `schevana-bridge` (`bridge.cpp` here), one
+of Ladybird's web views without a window of its own, and shows the
+frames it sends. The pointer, the wheel, keys and typing in the window
+go to the page, and a program (a REPL, the chat's agent) drives the page
+and reads it: `browser-go!`, `browser-text`, `browser-js`,
+`browser-click!` and the rest ([docs/AGENT.md](../docs/AGENT.md)).
 
 ```
 Schevana window  ──commands (lines on stdin)──▶  schevana-bridge
-(demo browser)   ◀──frames, title, URL, answers──  HeadlessWebView
+(Browser app)    ◀──frames, title, URL, answers──  HeadlessWebView
                          (stdout)                    └ WebContent,
                                                        RequestServer, ...
 ```
@@ -36,7 +36,7 @@ git clone https://github.com/LadybirdBrowser/ladybird.git ~/work/ladybird
 CC=/path/to/LLVM-22/bin/clang CXX=/path/to/LLVM-22/bin/clang++ \
   LADYBIRD=~/work/ladybird ladybird/build.sh
 export SCHEVANA_LADYBIRD_BRIDGE=~/work/ladybird/Build/release/bin/schevana-bridge
-./desktop demo          # then (browser), or Browser in the launcher
+./desktop               # then (browser), or Browser in the launcher (F1)
 ```
 
 `build.sh` copies `bridge.cpp` into the checkout's `Utilities/` and
