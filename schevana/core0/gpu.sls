@@ -99,8 +99,11 @@
   (define gpu-usage-graphics-read 8)
   (define gpu-usage-compute-read 16)
   (define gpu-usage-compute-write 32)
-  ;; The shaders' format, as SDL numbers it: SPIR-V or MSL.
-  (define-made gpu-shader-format (if (eq? shader-target 'msl) 16 2))
+  ;; The shaders' format, as SDL numbers it: SPIR-V or MSL; WGSL, which
+  ;; SDL has no number for, as the next bit, which the browser's layer
+  ;; alone reads.
+  (define-made gpu-shader-format
+    (case shader-target [(msl) 16] [(wgsl) 64] [else 2]))
   (define gpu-blend-zero 1)
   (define gpu-blend-one 2)
   (define gpu-blend-one-minus-source 4)
@@ -258,10 +261,12 @@
 
   ;; With no window: what renders, and SDL's video driver (#f leaves the
   ;; choice to SDL). Metal is a Mac's only renderer and needs its real video
-  ;; driver, which opens no window until asked; Vulkan has lavapipe for this.
-  (define-made gpu-windowless-kind (if (eq? shader-target 'msl) 'gpu 'cpu))
+  ;; driver, which opens no window until asked, and a browser's WebGPU is
+  ;; its only renderer too; Vulkan has lavapipe for this.
+  (define-made gpu-windowless-kind
+    (if (eq? shader-target 'spirv) 'cpu 'gpu))
   (define-made gpu-windowless-video
-    (if (eq? shader-target 'msl) #f "offscreen"))
+    (if (eq? shader-target 'spirv) "offscreen" #f))
 
   ;; Opens a device of this kind, 'gpu or 'cpu, and returns it, or #f.
   (define (gpu-open-device kind)

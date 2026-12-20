@@ -9,7 +9,8 @@
     load-first-library ffi-load-library define-foreign
     define-foreign/collect-safe c-clock-gettime c-close c-string->string)
   (import (chezscheme) (only (schevana base) define-made library-layer
-                             platform-mac? string-contains-ci? string-split))
+                             platform-mac? platform-web? string-contains-ci?
+                             string-split))
 
   (library-layer foundation)
 
@@ -50,8 +51,9 @@
 
   ;; The C library's procedures are the process's own: they are found once
   ;; the process is loaded as a shared object, which every binding made
-  ;; here waits for.
-  (define ffi-process (load-shared-object #f))
+  ;; here waits for. A browser has no such object: its start registers the
+  ;; names the page links in.
+  (define ffi-process (unless (platform-web?) (load-shared-object #f)))
 
   ;; A Mac's dlopen, and its flags there: RTLD_NOW with RTLD_GLOBAL, so
   ;; that a library's names are found through the process.
@@ -72,10 +74,16 @@
   ;; cache need not: libobjc's ends in binary 100, as no object's pointer
   ;; does. Once the heap has grown over the address that such a handle
   ;; names, a full collection ends the process ("illegal type").
+  ;; In a browser nothing loads: the page links in its own SDL, FreeType
+  ;; and fontconfig, whose names its start registers, and has nothing else.
   (define (ffi-load-library name)
-    (if (platform-mac?)
-        (not (eqv? 0 (ffi-mac-dlopen name ffi-mac-dlopen-flags)))
-        (guard (c [#t #f]) (load-shared-object name) #t)))
+    (cond
+      [(platform-mac?)
+       (not (eqv? 0 (ffi-mac-dlopen name ffi-mac-dlopen-flags)))]
+      [(platform-web?)
+       (exists (lambda (s) (string-contains-ci? name s))
+               '("SDL3" "freetype" "fontconfig"))]
+      [else (guard (c [#t #f]) (load-shared-object name) #t)]))
 
   ;; Like foreign-procedure, except that `double` arguments accept any real
   ;; number, and `bool` is C's one-byte bool (SDL3's), passed and returned

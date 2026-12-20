@@ -14,7 +14,8 @@
     string-contains-ci? plist-ref plist-keys condition->string list-index
     registry-add forwarder-to
     ;; which OS and CPU this is
-    platform-os platform-linux? platform-mac? platform-windows? platform-cpu
+    platform-os platform-linux? platform-mac? platform-windows? platform-web?
+    platform-cpu
     platform-x86-64? platform-arm64?)
   (import (chezscheme))
 
@@ -429,16 +430,20 @@
   ;;; (schevana core platform) for it. These say what the platform is;
   ;;; whether it can do a thing is asked of the thing itself.
 
-  ;; 'linux, 'macos, 'windows, or 'other.
+  ;; 'linux, 'macos, 'windows, 'web, or 'other. A browser runs Chez as
+  ;; portable bytecode, as other machines may, and its start says so in
+  ;; SCHEVANA_WEB (web/main.c).
   (define (platform-os)
     (let ([m (symbol->string (machine-type))])
-      (cond [(string-contains-ci? m "osx") 'macos]
+      (cond [(and (string-contains-ci? m "pb") (getenv "SCHEVANA_WEB")) 'web]
+            [(string-contains-ci? m "osx") 'macos]
             [(string-contains-ci? m "le") 'linux]
             [(string-contains-ci? m "nt") 'windows]
             [else 'other])))
   (define (platform-linux?) (eq? (platform-os) 'linux))
   (define (platform-mac?) (eq? (platform-os) 'macos))
   (define (platform-windows?) (eq? (platform-os) 'windows))
+  (define (platform-web?) (eq? (platform-os) 'web))
 
   ;; 'x86-64, 'arm64, or 'other.
   (define (platform-cpu)
