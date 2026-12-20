@@ -119,7 +119,7 @@
                  (auto-load-entries dir))
          (and (equal? (auto-load-entries dir)
                       '((demo backlog) (demo boids) (demo boids3d)
-                        (demo life) (demo rings) (demo sketch)
+                        (demo browser) (demo life) (demo rings) (demo sketch)
                         (demo springies) (demo widgets)))
               ;; made absolute, as the tree's root may not be (".")
               (string-suffix? "/demo" (car (last-pair (auto-loads))))

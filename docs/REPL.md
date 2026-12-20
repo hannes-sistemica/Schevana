@@ -26,8 +26,10 @@ Every app opens the same way, by its name: `(repl)`, `(settings)`,
 `(tasks)`, `(monitor)`, `(pipeline)`, and, on a desktop started with the
 demos, `(boids)`, `(boids3d)`, `(life)`, `(sketch)`, `(springies)`,
 `(rings)` and `(widgets)`, every widget of the kit in every state, to
-look at a style by. What an app holds is live too. Tasks keeps its tasks as
-records, which its procedures find, read and change, and its window shows
+look at a style by, and `(browser)`, web pages that Ladybird renders,
+where its bridge is built ([ladybird/README.md](../ladybird/README.md)).
+What an app holds is live too. Tasks keeps its tasks as records, which
+its procedures find, read and change, and its window shows
 each change at once. With the demos it holds Schevana's backlog, which
 `demo/backlog.sls` enters with these same procedures:
 
